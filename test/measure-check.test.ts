@@ -101,7 +101,7 @@ test('contrast composites transparent descendants over the opaque ancestor backg
     geometry: { elements: [
       { id: 'body', selector: 'html > body', domPath: 'html[0]/body[0]', tag: 'body', backendNodeId: 1, rect: { x: 0, y: 0, width: 200, height: 200 }, visibility: { visible: true, opacity: 1 } },
       { id: 'panel', selector: '.panel--sunken', domPath: 'html[0]/body[0]/div[0]', tag: 'div', backendNodeId: 2, rect: { x: 0, y: 0, width: 200, height: 100 }, visibility: { visible: true, opacity: 1 } },
-      { id: 'refund', selector: '.fineprint', domPath: 'html[0]/body[0]/div[0]/p[0]', tag: 'p', backendNodeId: 3, rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'refund', selector: '.fineprint', domPath: 'html[0]/body[0]/div[0]/p[0]', tag: 'p', backendNodeId: 3, text: 'Refund policy', rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
     ] },
     styles: { elements: [
       { selector: 'body', backendNodeId: 1, computed: { color: 'rgb(0, 0, 0)', 'background-color': 'rgb(250, 250, 250)' } },
@@ -120,7 +120,7 @@ test('contrast command keeps both colors inline when a long selector would other
   const ref = makeSnap('snap-contrast-long-selector', {
     geometry: { elements: [
       { id: 'body', selector: 'html > body', domPath: 'html[0]/body[0]', tag: 'body', backendNodeId: 1, rect: { x: 0, y: 0, width: 200, height: 200 }, visibility: { visible: true, opacity: 1 } },
-      { id: 'text', selector, domPath: 'html[0]/body[0]/p[0]', tag: 'p', backendNodeId: 2, rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'text', selector, domPath: 'html[0]/body[0]/p[0]', tag: 'p', backendNodeId: 2, text: 'Refund policy', rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
     ] },
     styles: { elements: [
       { selector: 'body', backendNodeId: 1, computed: { 'background-color': 'rgb(210, 214, 218)' } },
@@ -139,12 +139,48 @@ test('contrast command keeps both colors inline when a long selector would other
   assert.match(rendered.sections.join('\n'), /foreground rgb\(110, 115, 124\) against composited background rgb\(210, 214, 218\)/);
 });
 
+test('contrast measures only elements that draw text: a decorative sibling rule is not scored, and the label beside it keeps its own background', () => {
+  // <p style="display:flex"><span>Label</span><span style="height:1px;flex:1;background:#007b43"></span></p> on a light page.
+  // The rule inherits the label's dark color but draws no text; scoring it reported a green background for the label's row.
+  const ref = makeSnap('snap-decorative-rule-contrast', {
+    geometry: { elements: [
+      { id: 'body', selector: 'html > body', domPath: 'html[0]/body[0]', tag: 'body', backendNodeId: 1, rect: { x: 0, y: 0, width: 200, height: 200 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'row', selector: 'p', domPath: 'html[0]/body[0]/p[0]', tag: 'p', backendNodeId: 2, rect: { x: 0, y: 0, width: 200, height: 40 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'label', selector: '.label', domPath: 'html[0]/body[0]/p[0]/span[0]', tag: 'span', backendNodeId: 3, text: 'Label', rect: { x: 0, y: 0, width: 100, height: 40 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'rule', selector: '.rule', domPath: 'html[0]/body[0]/p[0]/span[1]', tag: 'span', backendNodeId: 4, rect: { x: 112, y: 20, width: 88, height: 1 }, visibility: { visible: true, opacity: 1 } },
+    ] },
+    styles: { elements: [
+      { selector: 'html > body', backendNodeId: 1, computed: { color: 'rgb(14, 28, 20)', 'background-color': 'rgb(241, 248, 244)' } },
+      { selector: 'p', backendNodeId: 2, computed: { color: 'rgb(14, 28, 20)', 'background-color': 'rgba(0, 0, 0, 0)' } },
+      { selector: '.label', backendNodeId: 3, computed: { color: 'rgb(14, 28, 20)', 'background-color': 'rgba(0, 0, 0, 0)' } },
+      { selector: '.rule', backendNodeId: 4, computed: { color: 'rgb(14, 28, 20)', 'background-color': 'rgb(0, 123, 67)' } },
+    ] },
+  });
+  assert.deepEqual(checkSnapshot(ref, ['contrast']).findings, []);
+});
+
+test('contrast still scores a text element against its own opaque background', () => {
+  const ref = makeSnap('snap-own-background-contrast', {
+    geometry: { elements: [
+      { id: 'body', selector: 'html > body', domPath: 'html[0]/body[0]', tag: 'body', backendNodeId: 1, rect: { x: 0, y: 0, width: 200, height: 200 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'badge', selector: '.badge', domPath: 'html[0]/body[0]/span[0]', tag: 'span', backendNodeId: 2, text: 'New', rect: { x: 0, y: 0, width: 40, height: 20 }, visibility: { visible: true, opacity: 1 } },
+    ] },
+    styles: { elements: [
+      { selector: 'html > body', backendNodeId: 1, computed: { color: 'rgb(0, 0, 0)', 'background-color': 'rgb(255, 255, 255)' } },
+      { selector: '.badge', backendNodeId: 2, computed: { color: 'rgb(14, 28, 20)', 'background-color': 'rgb(0, 123, 67)' } },
+    ] },
+  });
+  const finding = checkSnapshot(ref, ['contrast']).findings.find((item) => item.selector === '.badge');
+  assert.ok(finding);
+  assert.match(finding.detail, /contrast ratio 3\.28:1.*composited background rgb\(0, 123, 67\)/);
+});
+
 test('contrast applies ancestor opacity before identifying the opaque background source', () => {
   const ref = makeSnap('snap-opacity-contrast', {
     geometry: { elements: [
       { id: 'body', selector: 'html > body', domPath: 'html[0]/body[0]', tag: 'body', backendNodeId: 1, rect: { x: 0, y: 0, width: 200, height: 200 }, visibility: { visible: true, opacity: 1 } },
       { id: 'panel', selector: '.panel', domPath: 'html[0]/body[0]/div[0]', tag: 'div', backendNodeId: 2, rect: { x: 0, y: 0, width: 200, height: 100 }, visibility: { visible: true, opacity: 0.5 } },
-      { id: 'text', selector: '.fineprint', domPath: 'html[0]/body[0]/div[0]/p[0]', tag: 'p', backendNodeId: 3, rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'text', selector: '.fineprint', domPath: 'html[0]/body[0]/div[0]/p[0]', tag: 'p', backendNodeId: 3, text: 'Refund policy', rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
     ] },
     styles: { elements: [
       { selector: 'body', backendNodeId: 1, computed: { 'background-color': 'rgb(255, 255, 255)' } },
@@ -162,7 +198,7 @@ test('contrast resolves an opaque oklch ancestor background', () => {
   const ref = makeSnap('snap-oklch-contrast', {
     geometry: { elements: [
       { id: 'panel', selector: '.panel', domPath: 'body[0]/div[0]', tag: 'div', backendNodeId: 1, rect: { x: 0, y: 0, width: 200, height: 100 }, visibility: { visible: true, opacity: 1 } },
-      { id: 'text', selector: '.fineprint', domPath: 'body[0]/div[0]/p[0]', tag: 'p', backendNodeId: 2, rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
+      { id: 'text', selector: '.fineprint', domPath: 'body[0]/div[0]/p[0]', tag: 'p', backendNodeId: 2, text: 'Refund policy', rect: { x: 10, y: 10, width: 180, height: 20 }, visibility: { visible: true, opacity: 1 } },
     ] },
     styles: { elements: [
       { selector: '.panel', backendNodeId: 1, computed: { 'background-color': 'oklch(0.7 0 0)' } },

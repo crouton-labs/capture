@@ -229580,7 +229580,9 @@ input:
 output:
   <exec-result result-chars=\u2026> \u2014 the JSON-serialized return value inline, escaped and capped at ${GENEROUS_RESULT_CAP} chars; a larger result is also written whole to a private artifact file (the active session's page/ dir, else a one-shot artifact dir) whose absolute path appears in the block. --json mirrors the same block with the value at full fidelity.
 effects:
-  runs the code in the page with full DOM/JS access \u2014 whatever the code mutates, it mutates; emulates focus on the tab for the duration of the call (disabled again before the command returns); writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded`;
+  runs the code in the page with full DOM/JS access \u2014 whatever the code mutates, it mutates; emulates focus on the tab for the duration of the call (disabled again before the command returns); writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded
+boundary:
+  the code sees the tab's actual current viewport (window.innerWidth/innerHeight). A --viewport on page shot or measure snap is a transient override cleared when that command returns, so geometry read here does not reflect it; exec takes no viewport flag.`;
     deps3 = { withPageAction, getActiveSession, createOneshotSession, isMotionHeldClient };
     ExecDeadlineError = class extends Error {
       constructor(cancellation, timeoutMs, detail) {
@@ -240487,6 +240489,9 @@ function effectiveBackground(target, byPath, stylesByNode, stylesBySelector) {
   }
   return void 0;
 }
+function rendersText(element) {
+  return !!element.text || /^(input|textarea|select)$/i.test(element.tag ?? "");
+}
 function effectiveForeground(foreground, target, byPath, stylesByNode, stylesBySelector) {
   let element = target;
   let background = { red: 0, green: 0, blue: 0, alpha: 0 };
@@ -240602,6 +240607,7 @@ function checkSnapshot(ref, requested) {
       const foreground = rgba(style.computed?.color);
       const element = elements.find((candidate) => style.backendNodeId != null && candidate.backendNodeId === style.backendNodeId || candidate.selector === style.selector);
       if (!foreground || !element) continue;
+      if (!rendersText(element)) continue;
       const background = effectiveBackground(element, byPath, stylesByNode, stylesBySelector);
       const renderedForeground = effectiveForeground(foreground, element, byPath, stylesByNode, stylesBySelector);
       if (!background || !renderedForeground) continue;

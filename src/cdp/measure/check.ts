@@ -27,6 +27,8 @@ interface GeometryElement {
   domPath?: string;
   tag?: string;
   backendNodeId?: number | null;
+  /** The element's own direct DOM text (whitespace-collapsed); absent when it has none. */
+  text?: string;
   rect: { x: number; y: number; width: number; height: number };
   visibility?: { visible?: boolean; opacity?: number };
   zIndex?: string;
@@ -315,6 +317,11 @@ function effectiveBackground(target: GeometryElement, byPath: Map<string, Geomet
   return undefined;
 }
 
+/** Text contrast is a property of rendered text. Every element has a computed `color` (inherited), so an element that draws no text of its own — a decorative rule, a wrapper, an icon — would otherwise be measured as its inherited text color against its own paint. Only an element with direct DOM text, or a form control that draws its own value, is measured. */
+function rendersText(element: GeometryElement): boolean {
+  return !!element.text || /^(input|textarea|select)$/i.test(element.tag ?? '');
+}
+
 function effectiveForeground(foreground: Rgba, target: GeometryElement, byPath: Map<string, GeometryElement>, stylesByNode: Map<number, StyleElement>, stylesBySelector: Map<string, StyleElement>): [number, number, number] | undefined {
   let element: GeometryElement | undefined = target;
   let background: Rgba = { red: 0, green: 0, blue: 0, alpha: 0 };
@@ -431,6 +438,7 @@ export function checkSnapshot(ref: SnapRef, requested: readonly CheckName[]): { 
       const foreground = rgba(style.computed?.color);
       const element = elements.find((candidate) => (style.backendNodeId != null && candidate.backendNodeId === style.backendNodeId) || candidate.selector === style.selector);
       if (!foreground || !element) continue;
+      if (!rendersText(element)) continue;
       const background = effectiveBackground(element, byPath, stylesByNode, stylesBySelector);
       const renderedForeground = effectiveForeground(foreground, element, byPath, stylesByNode, stylesBySelector);
       if (!background || !renderedForeground) continue;
