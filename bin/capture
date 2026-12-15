@@ -8353,7 +8353,7 @@ function isActiveStateCandidate(value) {
   const nullableString = (field) => field === void 0 || field === null || typeof field === "string";
   const nullablePid = (field) => field === void 0 || field === null || Number.isSafeInteger(field) && field > 0;
   const validLogs = record5.logPids === void 0 || Array.isArray(record5.logPids) && record5.logPids.every((item) => parseRegisteredLogTailer(item) !== void 0);
-  return typeof record5.sessionId === "string" && record5.sessionId.length > 0 && typeof record5.dir === "string" && (record5.harId === null || typeof record5.harId === "string") && nullableString(record5.startedAt) && nullableString(record5.url) && (record5.targetId === null || typeof record5.targetId === "string") && typeof record5.stepCount === "number" && Number.isSafeInteger(record5.stepCount) && record5.stepCount >= 0 && validLogs && (record5.port === void 0 || record5.port === null || Number.isInteger(record5.port) && record5.port > 0 && record5.port <= 65535) && nullableString(record5.bridgeSocket) && (record5.networkOffline === void 0 || typeof record5.networkOffline === "boolean") && nullablePid(record5.bridgePid) && nullableString(record5.activeRecId) && nullableString(record5.stoppedAt) && (record5.stopping === void 0 || typeof record5.stopping === "boolean");
+  return typeof record5.sessionId === "string" && record5.sessionId.length > 0 && typeof record5.dir === "string" && (record5.harId === null || typeof record5.harId === "string") && nullableString(record5.startedAt) && nullableString(record5.url) && (record5.targetId === null || typeof record5.targetId === "string") && typeof record5.stepCount === "number" && Number.isSafeInteger(record5.stepCount) && record5.stepCount >= 0 && validLogs && (record5.port === void 0 || record5.port === null || Number.isInteger(record5.port) && record5.port > 0 && record5.port <= 65535) && nullableString(record5.bridgeSocket) && (record5.viewport === void 0 || record5.viewport !== null && typeof record5.viewport === "object" && Number.isSafeInteger(record5.viewport.width) && Number.isSafeInteger(record5.viewport.height)) && (record5.networkOffline === void 0 || typeof record5.networkOffline === "boolean") && nullablePid(record5.bridgePid) && nullableString(record5.activeRecId) && nullableString(record5.stoppedAt) && (record5.stopping === void 0 || typeof record5.stopping === "boolean");
 }
 function clearActivePath() {
   const activePath = getActivePath();
@@ -15907,7 +15907,8 @@ async function start(parsed) {
         stepCount: 0,
         logPids: [],
         bridgeSocket,
-        bridgePid
+        bridgePid,
+        ...viewport2 && target ? { viewport: { width: viewport2.width, height: viewport2.height } } : {}
       };
       acquired.push({ label: "active publication", release: () => clearActiveSessionIf(id) });
       await startWorld.publishActiveSession(session);
@@ -17228,7 +17229,19 @@ async function withConnection(parsed, fn, opts = {}) {
     return result;
   } finally {
     client.close();
+    await restoreSessionViewport(tab.id);
   }
+}
+async function restoreSessionViewport(targetId) {
+  const session = seams.getActiveSession();
+  if (!session?.viewport || !session.bridgeSocket || session.targetId !== targetId) return;
+  await sendBridgeRequest(session.bridgeSocket, { method: "Emulation.clearDeviceMetricsOverride", targetId });
+  const resp = await sendBridgeRequest(session.bridgeSocket, {
+    method: "Emulation.setDeviceMetricsOverride",
+    params: { width: session.viewport.width, height: session.viewport.height, deviceScaleFactor: 1, mobile: false },
+    targetId
+  });
+  if (!resp.ok) throw captureError("world", "session_viewport_restore_failed", `could not restore the session viewport ${session.viewport.width}x${session.viewport.height}: ${resp.error ?? "unknown bridge error"}`);
 }
 async function withPageAction(parsed, opts, fn) {
   const { client, tab } = await connectForCommand(parsed);
@@ -17276,6 +17289,7 @@ var init_connection = __esm({
     init_coordinator();
     init_held_client();
     init_handle();
+    init_client3();
     init_errors();
     seams = {
       getActiveSession: () => getActiveSession(),
@@ -244854,6 +244868,7 @@ async function handleHostedSessionOneShot(parsed, session, viewport2) {
       writeJsonPrivate(metaPath, { ...meta, video });
     }
     stopped.video = video;
+    if (session.targetId) await restoreSessionViewport(session.targetId);
     emitFinalizedResult(parsed, stopped);
   } catch (err) {
     const status = err instanceof DoActionError ? err.status : "oneshot_failed";
@@ -245147,6 +245162,7 @@ async function handleStop(parsed) {
       writeJsonPrivate(metaPath, { ...meta, video });
     }
     stopped.video = video;
+    await restoreSessionViewport(session.targetId);
   } catch (err) {
     return emitCommandError(parsed, "stop_failed", err instanceof Error ? err.message : String(err));
   }
@@ -245277,6 +245293,7 @@ function listRecordingArtifacts(recDir) {
 var fs33, path38, crypto12, import_child_process3, deps6, USAGE29, DoActionError;
 var init_rec = __esm({
   "src/cdp/commands/motion/rec.ts"() {
+    init_connection();
     fs33 = __toESM(require("fs"));
     path38 = __toESM(require("path"));
     crypto12 = __toESM(require("crypto"));

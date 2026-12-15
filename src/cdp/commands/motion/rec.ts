@@ -1,3 +1,4 @@
+import { restoreSessionViewport } from '../../connection.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -228,6 +229,7 @@ async function handleHostedSessionOneShot(parsed: ParsedArgs, session: NonNullab
       writeJsonPrivate(metaPath, { ...meta, video });
     }
     (stopped as FinalizedRecording & { video?: VideoEncoding }).video = video;
+    if (session.targetId) await restoreSessionViewport(session.targetId);
     emitFinalizedResult(parsed, stopped);
   } catch (err) {
     const status = err instanceof DoActionError ? err.status : 'oneshot_failed';
@@ -587,6 +589,7 @@ async function handleStop(parsed: ParsedArgs): Promise<void> {
       writeJsonPrivate(metaPath, { ...meta, video });
     }
     (stopped as FinalizedRecording & { video?: VideoEncoding }).video = video;
+    await restoreSessionViewport(session.targetId);
   } catch (err) {
     return emitCommandError(parsed, 'stop_failed', err instanceof Error ? err.message : String(err));
   }
