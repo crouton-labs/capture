@@ -49,6 +49,7 @@ export const RESULT_TAGS = [
   'collectors',
   'log-tail',
   'clicked',
+  'touched',
   'typed',
   'scrolled',
   'navigated',

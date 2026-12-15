@@ -20,6 +20,7 @@ import { cmdPageShot } from './shot.js';
 import { cmdPageElements } from './elements.js';
 import { inspectMain } from './inspect.js';
 import { cmdPageRepeat } from './repeat.js';
+import { cmdPageTouch } from './touch.js';
 
 /** Root-help representation of this branch, assembled by `src/capture.ts`. */
 export const COMMAND_BLOCK = `<command name="page">
@@ -38,6 +39,7 @@ export const PAGE_USAGE = `<command name="page" description="operations against 
 <subcommand name="elements" description="actionable page elements" whenToUse="Use to discover targets for page interactions."/>
 <subcommand name="inspect" description="live-tab factual inventories" whenToUse="Use to read listeners, cardinality, frame lifecycle, or Resource Timing facts from the current tab."/>
 <subcommand name="repeat" description="repeat a declarative click/type sequence" whenToUse="Use to drive the same bounded interaction sequence over multiple iterations and retain per-iteration completion facts."/>
+<subcommand name="touch" description="timed touch gesture" whenToUse="Use to drive a whole touch gesture (long press, drag, swipe) with its own timing inside one command."/>
 </command>`;
 
 export async function pageMain(parsed: ParsedArgs, args: string[]): Promise<void> {
@@ -61,6 +63,8 @@ export async function pageMain(parsed: ParsedArgs, args: string[]): Promise<void
       return cmdPageElements(rest, args);
     case 'inspect':
       return inspectMain(rest, args);
+    case 'touch':
+      return cmdPageTouch(rest, args);
     case 'repeat':
       return cmdPageRepeat(rest, args);
     case undefined:

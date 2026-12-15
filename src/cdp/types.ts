@@ -172,6 +172,8 @@ export interface ParsedArgs {
   scope?: 'window' | 'document' | 'target';
   /** `page inspect listeners --event <type>` */
   event?: string;
+  /** `page touch --events <json>` */
+  events?: string;
   /** `page repeat --steps <json>` */
   steps?: string;
   /** `page repeat --iterations <n>` */

@@ -24,7 +24,9 @@ import {
 } from '../session-context.js';
 import { type ParsedArgs, type CDPTarget } from '../cdp/types.js';
 import { startBridge, stopBridge } from '../cdp/bridge/spawn.js';
-import { normalizeFailure, failureResult, captureError, worldFailure } from '../errors.js';
+import { sendBridgeRequest } from '../cdp/bridge/client.js';
+import { parseViewport } from '../cdp/viewport.js';
+import { normalizeFailure, failureResult, captureError, worldFailure, invalidInput } from '../errors.js';
 import {
   startSessionLogTailer,
   stopSessionLogTailers,
@@ -391,7 +393,7 @@ the work's evidence bundle — \`start\` opens or adopts a tab, records its netw
 use when collecting or reading the traffic, logs, and artifacts of scoped work against one page
 </command>`;
 
-const START_USAGE = `capture session start [--url <url> | --target <tab-id>] [--hold] [--port <n>] [--artifact-dir <path>] — open or adopt a tab, record HAR, and set the active capture context.
+const START_USAGE = `capture session start [--url <url> | --target <tab-id>] [--hold] [--viewport <WxH>] [--port <n>] [--artifact-dir <path>] — open or adopt a tab, record HAR, and set the active capture context.
 
 input:
   --url <url>       Absolute URL to open in a fresh tab through CDP's
@@ -407,6 +409,7 @@ input:
   --hold             Hold one CDP browser connection open for the session's
                     lifetime, so browser-level state (permission grants,
                     ServiceWorker enablement) survives across separate commands.
+  --viewport <WxH>   Set the tab's real viewport (e.g. 390x844) for the session's lifetime via Emulation.setDeviceMetricsOverride on the held connection, so page exec, clicks and touch all see it. Implies --hold; the override ends when the session stops. Needs --url or --target.
   --port <n>         CDP port to attach to; default is auto-detected across localhost.
   --artifact-dir <path>  Absolute root for this session bundle and every later session-owned artifact.
 
@@ -700,7 +703,9 @@ async function start(parsed: ParsedArgs): Promise<void> {
 
     const url = parsed.url ?? null;
     const requestedTarget = parsed.target ?? null;
-    const hold = parsed.hold === true;
+    const viewport = parsed.viewport === undefined ? null : parseViewport(parsed.viewport);
+    if (viewport && !url && !requestedTarget) throw invalidInput('--viewport needs a tab: pass --url or --target.', 'missing_argument');
+    const hold = parsed.hold === true || viewport !== null;
     const id = generateId();
     const dir = sessionDir(id, parsed.artifactDir === undefined ? CAPTURE_ROOT : registerArtifactRoot(parsed.artifactDir));
 
@@ -797,6 +802,15 @@ async function start(parsed: ParsedArgs): Promise<void> {
         bridgeSocket = bridge.socketPath;
         bridgePid = bridge.pid;
         acquired.push({ label: 'held bridge', release: () => startWorld.stopBridge(bridgePid, bridgeSocket) });
+        if (viewport && target) {
+          // The override lives on the bridge's connection, which outlives this command.
+          const resp = await sendBridgeRequest(bridge.socketPath, {
+            method: 'Emulation.setDeviceMetricsOverride',
+            params: { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false },
+            targetId: target.id,
+          });
+          if (!resp.ok) throw worldFailure(`could not set viewport ${parsed.viewport}: ${resp.error ?? 'unknown bridge error'}`);
+        }
       }
 
       const session: Session = {
