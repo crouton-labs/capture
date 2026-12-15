@@ -11702,6 +11702,7 @@ async function runLogTailer(argv) {
   let ownedSocket;
   let ready = false;
   let exitCode = 0;
+  let lastTailOutputAt = Date.now();
   let orphanCheck;
   let confirmDeadline;
   const clearConfirmDeadline = () => {
@@ -11798,6 +11799,9 @@ async function runLogTailer(argv) {
     reader.once("close", () => {
       readerClosed = true;
     });
+    tail.stdout.on("data", () => {
+      lastTailOutputAt = Date.now();
+    });
     reader.on("line", (line4) => {
       try {
         fs7.writeSync(1, `${(/* @__PURE__ */ new Date()).toISOString()} ${line4}
@@ -11826,6 +11830,13 @@ async function runLogTailer(argv) {
     }, args.confirmTimeoutMs);
     const reason = await stopped;
     exitCode = reason === "drain" ? 0 : 1;
+    if (reason === "drain") {
+      const deadline = Date.now() + DRAIN_MAX_WAIT_MS;
+      lastTailOutputAt = Date.now();
+      while (Date.now() < deadline && Date.now() - lastTailOutputAt < DRAIN_QUIET_MS) {
+        await new Promise((resolve12) => setTimeout(resolve12, 25));
+      }
+    }
     await stopWorkerChild(tail, tailExited);
     if (reader && !readerClosed) {
       const drained = await resolvesWithin(new Promise((resolve12) => reader.once("close", () => resolve12())), WORKER_CHILD_EXIT_TIMEOUT_MS);
@@ -11860,7 +11871,7 @@ async function runLogTailer(argv) {
     process.exitCode = exitCode;
   }
 }
-var import_node_child_process3, crypto6, fs7, net2, path10, readline, READINESS_FD, WORKER_MS, CONTROL_MESSAGE_LIMIT, WORKER_CHILD_EXIT_TIMEOUT_MS, productionWorld, world;
+var import_node_child_process3, crypto6, fs7, net2, path10, readline, READINESS_FD, WORKER_MS, CONTROL_MESSAGE_LIMIT, WORKER_CHILD_EXIT_TIMEOUT_MS, DRAIN_QUIET_MS, DRAIN_MAX_WAIT_MS, productionWorld, world;
 var init_log_tailer = __esm({
   "src/session/log-tailer.ts"() {
     import_node_child_process3 = require("node:child_process");
@@ -11875,6 +11886,8 @@ var init_log_tailer = __esm({
     WORKER_MS = /^[1-9][0-9]{0,6}$/;
     CONTROL_MESSAGE_LIMIT = 4096;
     WORKER_CHILD_EXIT_TIMEOUT_MS = 2e3;
+    DRAIN_QUIET_MS = 300;
+    DRAIN_MAX_WAIT_MS = 2e3;
     productionWorld = {
       entryArgv: () => [...process.execArgv, process.argv[1]],
       pidBirthProvider: processPidBirthProvider,
