@@ -827,6 +827,7 @@ async function start(parsed: ParsedArgs): Promise<void> {
         logPids: [],
         bridgeSocket,
         bridgePid,
+        ...(viewport && target ? { viewport: { width: viewport.width, height: viewport.height } } : {}),
       };
       // The active index + `.session.json` are published together (last).
       // Its rollback is a scope-owned compare-clear: a no-op unless THIS

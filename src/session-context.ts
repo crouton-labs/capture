@@ -60,6 +60,8 @@ export interface ActiveSessionState {
   port?: number | null;
   /** Unix socket of the session's held CDP bridge (`session start --hold`), if any. */
   bridgeSocket?: string | null;
+  /** The `session start --viewport` override held on the bridge connection; re-applied after commands whose own Chrome calls drop it. */
+  viewport?: { width: number; height: number };
   /** Network.emulateNetworkConditions offline state for the session target. */
   networkOffline?: boolean;
   /** Child process id of the held CDP bridge, if any. */
@@ -166,6 +168,7 @@ export function isActiveStateCandidate(value: unknown): value is ActiveSessionSt
     && validLogs
     && (record.port === undefined || record.port === null || (Number.isInteger(record.port) && (record.port as number) > 0 && (record.port as number) <= 65535))
     && nullableString(record.bridgeSocket)
+    && (record.viewport === undefined || (record.viewport !== null && typeof record.viewport === 'object' && Number.isSafeInteger((record.viewport as Record<string, unknown>).width) && Number.isSafeInteger((record.viewport as Record<string, unknown>).height)))
     && (record.networkOffline === undefined || typeof record.networkOffline === 'boolean')
     && nullablePid(record.bridgePid)
     && nullableString(record.activeRecId)

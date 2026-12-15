@@ -14,6 +14,7 @@ import { getActiveSession, updateActiveSession, type ActiveSessionState } from '
 import { withSessionScopeLifecycle } from '../session/coordinator.js';
 import { MotionHeldClient, isMotionHeldClient } from './host/held-client.js';
 import { scanCollectorHost } from './host/handle.js';
+import { sendBridgeRequest } from './bridge/client.js';
 import { captureError } from '../errors.js';
 
 function getPortFromWebSocketDebuggerUrl(url?: string): number | null {
@@ -392,7 +393,27 @@ export async function withConnection<T>(
     return result;
   } finally {
     client.close();
+    await restoreSessionViewport(tab.id);
   }
+}
+
+/**
+ * `session start --viewport` holds a device-metrics override on the bridge
+ * connection, but Chrome drops it when another connection's clipped
+ * screenshot or own device-metrics override ends. Re-apply it after any
+ * observational command so the session keeps the viewport it promised.
+ */
+export async function restoreSessionViewport(targetId: string): Promise<void> {
+  const session = seams.getActiveSession();
+  if (!session?.viewport || !session.bridgeSocket || session.targetId !== targetId) return;
+  // Chrome ignores a set identical to the bridge's own last one even when another connection cleared the effective override, so clear first.
+  await sendBridgeRequest(session.bridgeSocket, { method: 'Emulation.clearDeviceMetricsOverride', targetId });
+  const resp = await sendBridgeRequest(session.bridgeSocket, {
+    method: 'Emulation.setDeviceMetricsOverride',
+    params: { width: session.viewport.width, height: session.viewport.height, deviceScaleFactor: 1, mobile: false },
+    targetId,
+  });
+  if (!resp.ok) throw captureError('world', 'session_viewport_restore_failed', `could not restore the session viewport ${session.viewport.width}x${session.viewport.height}: ${resp.error ?? 'unknown bridge error'}`);
 }
 
 // ---------------------------------------------------------------------------
