@@ -47,6 +47,7 @@ const SURFACE: readonly SurfaceNode[] = [
         children: [{ name: 'listeners' }, { name: 'cardinality' }, { name: 'frames' }, { name: 'resources' }],
       },
       { name: 'repeat' },
+      { name: 'touch' },
     ],
   },
   {
@@ -331,7 +332,7 @@ test('the settled branch tree is executable and every routed leaf has example-fr
     }
 
     const routedLeaves = leaves(SURFACE);
-    assert.equal(routedLeaves.length, 59, 'the settled surface has 59 routed leaves');
+    assert.equal(routedLeaves.length, 60, 'the settled surface has 60 routed leaves');
 
     for (const commandPath of routedLeaves) {
       const command = commandPath.join(' ');

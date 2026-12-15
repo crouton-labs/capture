@@ -2,7 +2,7 @@ import { captureError, invalidInput } from '../errors.js';
 import { getActiveSession } from '../session-context.js';
 import { isUrlRef } from '../output/artifact.js';
 import { type ParsedArgs } from './types.js';
-import { assertParseableUrl, assertScrollDestination, assertSweepBounds, parsePositiveNumber, parseDoAction, type SweepAxisName } from './leaf-grammar.js';
+import { parseTouchEvents, assertParseableUrl, assertScrollDestination, assertSweepBounds, parsePositiveNumber, parseDoAction, type SweepAxisName } from './leaf-grammar.js';
 
 export function expandEqualsFlags(argv: string[]): string[] {
   const out: string[] = [];
@@ -21,7 +21,7 @@ const VALUE_FLAGS = new Set([
   '--timeout', '--socket', '--settle-timeout', '--state', '--for', '--before', '--after', '--snap', '--set-file',
   '--axis', '--from', '--to', '--viewport-height', '--rec-id', '--selector', '--do', '--element', '--prop', '--action', '--occurrence',
   '--state-padding', '--crop', '--crop-selector', '--pad', '--zoom', '--constructor', '--node', '--paths', '--sort', '--rules', '--categories', '--preset',
-  '--scope', '--event', '--steps', '--iterations',
+  '--scope', '--event', '--steps', '--iterations', '--events',
 ]);
 
 function syntaxSchemaInput(command: string | undefined, received: string, expected: string, field: string): ReturnType<typeof invalidInput> {
@@ -71,7 +71,7 @@ function validateKnownLeaf(command: string, positional: readonly string[]): void
   if (leaf === undefined) return;
   const branches: Record<string, readonly string[]> = {
     session: ['start', 'stop', 'list', 'view', 'har', 'log', 'collectors'],
-    page: ['click', 'type', 'scroll', 'navigate', 'exec', 'shot', 'elements', 'inspect', 'repeat'],
+    page: ['click', 'type', 'scroll', 'navigate', 'exec', 'shot', 'elements', 'inspect', 'repeat', 'touch'],
     tab: ['launch', 'quit', 'list', 'open', 'close', 'reset', 'network', 'mock'],
     measure: ['snap', 'check', 'diff', 'census', 'explain', 'text', 'sweep', 'map'],
     motion: ['rec', 'mask', 'timeline', 'jank', 'response'],
@@ -216,6 +216,10 @@ export function validateCliInvocation(parsed: ParsedArgs): void {
     }
     if (leaf === 'exec') requireCount(values, parsed.file === undefined ? 1 : 0, parsed.file === undefined ? 1 : 0, 'page exec');
     if (leaf === 'shot' || leaf === 'elements') requireCount(values, 0, 0, `page ${leaf}`);
+    if (leaf === 'touch') {
+      requireCount(values, 0, 0, 'page touch');
+      if (!parsed.help && parseTouchEvents(parsed.events) === null) throw schemaInput('page touch', parsed.events ?? '(missing)', 'a JSON array of 1..200 {"type":"touchStart|touchMove|touchEnd|touchCancel","x":n,"y":n,"at":ms} objects with non-decreasing at', '--events');
+    }
     if (leaf === 'repeat') {
       requireCount(values, 0, 0, 'page repeat');
       if (parsed.iterations === undefined) throw schemaInput('page repeat', '(missing)', 'an iteration count from 1 to 100', '--iterations');
@@ -524,6 +528,7 @@ export function parseCliSyntax(argv: string[]): ParsedArgs {
       i++;
     }
     else if (arg === '--event') { parsed.event = valueFor(arg, next); i++; }
+    else if (arg === '--events') { parsed.events = valueFor(arg, next); i++; }
     else if (arg === '--steps') { parsed.steps = valueFor(arg, next); i++; }
     else if (arg === '--iterations') { parsed.iterations = integer(valueFor(arg, next), '--iterations', 1, 100, true); i++; }
     else if (arg === '-h' || arg === '--help') parsed.help = true;

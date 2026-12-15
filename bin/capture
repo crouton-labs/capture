@@ -4511,6 +4511,7 @@ var init_render = __esm({
       "collectors",
       "log-tail",
       "clicked",
+      "touched",
       "typed",
       "scrolled",
       "navigated",
@@ -9558,7 +9559,27 @@ function parseDoAction(action) {
   }
   throw invalidInput("Unsupported --do action. Supported actions: click:<target>; scroll:<target>,to=<top|bottom|px> \u2014 target is a css selector (or exact accessible name when CSS finds none), ax:<name>, axid:<id>, or backend:<id>.");
 }
-var SWEEP_NUMERIC_AXES, SWEEP_ENUM_VALUES;
+function parseTouchEvents(raw) {
+  if (raw === void 0 || raw.length > 1e5) return null;
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_TOUCH_EVENTS) return null;
+  let previous = 0;
+  for (const item of value) {
+    if (!item || typeof item !== "object") return null;
+    const e = item;
+    if (typeof e.type !== "string" || !TOUCH_TYPES.has(e.type)) return null;
+    if (![e.x, e.y, e.at].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+    if (e.at < previous || e.at > 6e4) return null;
+    previous = e.at;
+  }
+  return value;
+}
+var SWEEP_NUMERIC_AXES, SWEEP_ENUM_VALUES, TOUCH_TYPES, MAX_TOUCH_EVENTS;
 var init_leaf_grammar = __esm({
   "src/cdp/leaf-grammar.ts"() {
     init_errors();
@@ -9567,6 +9588,8 @@ var init_leaf_grammar = __esm({
       "color-scheme": ["light", "dark"],
       "reduced-motion": ["no-preference", "reduce"]
     };
+    TOUCH_TYPES = /* @__PURE__ */ new Set(["touchStart", "touchMove", "touchEnd", "touchCancel"]);
+    MAX_TOUCH_EVENTS = 200;
   }
 });
 
@@ -9619,7 +9642,7 @@ function validateKnownLeaf(command, positional) {
   if (leaf === void 0) return;
   const branches = {
     session: ["start", "stop", "list", "view", "har", "log", "collectors"],
-    page: ["click", "type", "scroll", "navigate", "exec", "shot", "elements", "inspect", "repeat"],
+    page: ["click", "type", "scroll", "navigate", "exec", "shot", "elements", "inspect", "repeat", "touch"],
     tab: ["launch", "quit", "list", "open", "close", "reset", "network", "mock"],
     measure: ["snap", "check", "diff", "census", "explain", "text", "sweep", "map"],
     motion: ["rec", "mask", "timeline", "jank", "response"],
@@ -9769,6 +9792,10 @@ function validateCliInvocation(parsed) {
     }
     if (leaf === "exec") requireCount(values, parsed.file === void 0 ? 1 : 0, parsed.file === void 0 ? 1 : 0, "page exec");
     if (leaf === "shot" || leaf === "elements") requireCount(values, 0, 0, `page ${leaf}`);
+    if (leaf === "touch") {
+      requireCount(values, 0, 0, "page touch");
+      if (!parsed.help && parseTouchEvents(parsed.events) === null) throw schemaInput("page touch", parsed.events ?? "(missing)", 'a JSON array of 1..200 {"type":"touchStart|touchMove|touchEnd|touchCancel","x":n,"y":n,"at":ms} objects with non-decreasing at', "--events");
+    }
     if (leaf === "repeat") {
       requireCount(values, 0, 0, "page repeat");
       if (parsed.iterations === void 0) throw schemaInput("page repeat", "(missing)", "an iteration count from 1 to 100", "--iterations");
@@ -10183,6 +10210,9 @@ function parseCliSyntax(argv) {
     } else if (arg === "--event") {
       parsed.event = valueFor(arg, next);
       i++;
+    } else if (arg === "--events") {
+      parsed.events = valueFor(arg, next);
+      i++;
     } else if (arg === "--steps") {
       parsed.steps = valueFor(arg, next);
       i++;
@@ -10326,7 +10356,8 @@ var init_args = __esm({
       "--scope",
       "--event",
       "--steps",
-      "--iterations"
+      "--iterations",
+      "--events"
     ]);
   }
 });
@@ -11283,6 +11314,67 @@ var init_spawn = __esm({
   }
 });
 
+// src/cdp/bridge/client.ts
+function sendBridgeRequest(socketPath, req) {
+  const wireTimeoutMs = (req.timeoutMs ?? 1e4) + 5e3;
+  return new Promise((resolve12, reject) => {
+    const reqId = ++reqCounter;
+    const socket = net2.createConnection(socketPath);
+    let buffer = "";
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`Bridge request timed out after ${wireTimeoutMs}ms (socket: ${socketPath})`));
+    }, wireTimeoutMs);
+    socket.on("connect", () => {
+      socket.write(JSON.stringify({ ...req, reqId }) + "\n");
+    });
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf-8");
+      const idx = buffer.indexOf("\n");
+      if (idx < 0) return;
+      clearTimeout(timer);
+      const line4 = buffer.slice(0, idx);
+      socket.end();
+      try {
+        resolve12(JSON.parse(line4));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    socket.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+var net2, reqCounter;
+var init_client3 = __esm({
+  "src/cdp/bridge/client.ts"() {
+    net2 = __toESM(require("net"));
+    reqCounter = 0;
+  }
+});
+
+// src/cdp/viewport.ts
+function parseViewport(value) {
+  const match = VIEWPORT_PATTERN.exec(value);
+  if (match) {
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (Number.isSafeInteger(width) && Number.isSafeInteger(height)) {
+      return { width, height };
+    }
+  }
+  throw invalidInput(`--viewport must match <positive-safe-int>x<positive-safe-int> using lowercase x with no whitespace; received "${value}"`, "invalid_viewport");
+}
+var VIEWPORT_PATTERN;
+var init_viewport = __esm({
+  "src/cdp/viewport.ts"() {
+    init_errors();
+    VIEWPORT_PATTERN = /^([1-9]\d*)x([1-9]\d*)$/;
+  }
+});
+
 // src/session/log-tailer.ts
 var log_tailer_exports = {};
 __export(log_tailer_exports, {
@@ -11529,7 +11621,7 @@ async function waitUntilGone(record5, provider, timeoutMs) {
 }
 async function requestControl(socketPath, nonce, op, timeoutMs) {
   return new Promise((resolve12, reject) => {
-    const connection = net2.createConnection(socketPath);
+    const connection = net3.createConnection(socketPath);
     let input = "";
     let settled = false;
     const finish = (action) => {
@@ -11726,7 +11818,7 @@ async function runLogTailer(argv) {
         resolve12(reason2);
       };
     });
-    server2 = net2.createServer((connection) => {
+    server2 = net3.createServer((connection) => {
       connections.add(connection);
       connection.setEncoding("utf-8");
       connection.setTimeout(2e3, () => connection.destroy());
@@ -11871,13 +11963,13 @@ async function runLogTailer(argv) {
     process.exitCode = exitCode;
   }
 }
-var import_node_child_process3, crypto6, fs7, net2, path10, readline, READINESS_FD, WORKER_MS, CONTROL_MESSAGE_LIMIT, WORKER_CHILD_EXIT_TIMEOUT_MS, DRAIN_QUIET_MS, DRAIN_MAX_WAIT_MS, productionWorld, world;
+var import_node_child_process3, crypto6, fs7, net3, path10, readline, READINESS_FD, WORKER_MS, CONTROL_MESSAGE_LIMIT, WORKER_CHILD_EXIT_TIMEOUT_MS, DRAIN_QUIET_MS, DRAIN_MAX_WAIT_MS, productionWorld, world;
 var init_log_tailer = __esm({
   "src/session/log-tailer.ts"() {
     import_node_child_process3 = require("node:child_process");
     crypto6 = __toESM(require("node:crypto"));
     fs7 = __toESM(require("node:fs"));
-    net2 = __toESM(require("node:net"));
+    net3 = __toESM(require("node:net"));
     path10 = __toESM(require("node:path"));
     readline = __toESM(require("node:readline"));
     init_errors();
@@ -12358,7 +12450,7 @@ function prepareSocketPath(socketPath) {
 }
 async function listenNdjsonSocket(socketPath, handleLine) {
   prepareSocketPath(socketPath);
-  const server2 = net3.createServer((socket) => {
+  const server2 = net4.createServer((socket) => {
     let buffer = "";
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf-8");
@@ -12406,11 +12498,11 @@ async function resolvePort(port) {
   const { detectCdpPort: detectCdpPort2 } = await Promise.resolve().then(() => (init_detect(), detect_exports));
   return detectCdpPort2();
 }
-var fs9, net3, path13, EventBroker;
+var fs9, net4, path13, EventBroker;
 var init_server = __esm({
   "src/cdp/bridge/server.ts"() {
     fs9 = __toESM(require("fs"));
-    net3 = __toESM(require("net"));
+    net4 = __toESM(require("net"));
     path13 = __toESM(require("path"));
     init_targets();
     EventBroker = class {
@@ -15711,7 +15803,9 @@ async function start(parsed) {
     }
     const url = parsed.url ?? null;
     const requestedTarget = parsed.target ?? null;
-    const hold = parsed.hold === true;
+    const viewport2 = parsed.viewport === void 0 ? null : parseViewport(parsed.viewport);
+    if (viewport2 && !url && !requestedTarget) throw invalidInput("--viewport needs a tab: pass --url or --target.", "missing_argument");
+    const hold = parsed.hold === true || viewport2 !== null;
     const id = generateId();
     const dir = sessionDir(id, parsed.artifactDir === void 0 ? CAPTURE_ROOT : registerArtifactRoot(parsed.artifactDir));
     const acquired = [];
@@ -15791,6 +15885,14 @@ async function start(parsed) {
         bridgeSocket = bridge.socketPath;
         bridgePid = bridge.pid;
         acquired.push({ label: "held bridge", release: () => startWorld.stopBridge(bridgePid, bridgeSocket) });
+        if (viewport2 && target) {
+          const resp = await sendBridgeRequest(bridge.socketPath, {
+            method: "Emulation.setDeviceMetricsOverride",
+            params: { width: viewport2.width, height: viewport2.height, deviceScaleFactor: 1, mobile: false },
+            targetId: target.id
+          });
+          if (!resp.ok) throw worldFailure(`could not set viewport ${parsed.viewport}: ${resp.error ?? "unknown bridge error"}`);
+        }
       }
       const session = {
         sessionId: id,
@@ -16699,6 +16801,8 @@ var init_commands = __esm({
     init_har_manager();
     init_session_context();
     init_spawn();
+    init_client3();
+    init_viewport();
     init_errors();
     init_log_tailer();
     init_lifecycle();
@@ -16732,7 +16836,7 @@ var init_commands = __esm({
 the work's evidence bundle \u2014 \`start\` opens or adopts a tab, records its network traffic (HAR) and external logs, and collects every artifact into one directory; while running, every command auto-targets its tab
 use when collecting or reading the traffic, logs, and artifacts of scoped work against one page
 </command>`;
-    START_USAGE = `capture session start [--url <url> | --target <tab-id>] [--hold] [--port <n>] [--artifact-dir <path>] \u2014 open or adopt a tab, record HAR, and set the active capture context.
+    START_USAGE = `capture session start [--url <url> | --target <tab-id>] [--hold] [--viewport <WxH>] [--port <n>] [--artifact-dir <path>] \u2014 open or adopt a tab, record HAR, and set the active capture context.
 
 input:
   --url <url>       Absolute URL to open in a fresh tab through CDP's
@@ -16748,6 +16852,7 @@ input:
   --hold             Hold one CDP browser connection open for the session's
                     lifetime, so browser-level state (permission grants,
                     ServiceWorker enablement) survives across separate commands.
+  --viewport <WxH>   Set the tab's real viewport (e.g. 390x844) for the session's lifetime via Emulation.setDeviceMetricsOverride on the held connection, so page exec, clicks and touch all see it. Implies --hold; the override ends when the session stops. Needs --url or --target.
   --port <n>         CDP port to attach to; default is auto-detected across localhost.
   --artifact-dir <path>  Absolute root for this session bundle and every later session-owned artifact.
 
@@ -229606,26 +229711,6 @@ boundary:
   }
 });
 
-// src/cdp/viewport.ts
-function parseViewport(value) {
-  const match = VIEWPORT_PATTERN.exec(value);
-  if (match) {
-    const width = Number(match[1]);
-    const height = Number(match[2]);
-    if (Number.isSafeInteger(width) && Number.isSafeInteger(height)) {
-      return { width, height };
-    }
-  }
-  throw invalidInput(`--viewport must match <positive-safe-int>x<positive-safe-int> using lowercase x with no whitespace; received "${value}"`, "invalid_viewport");
-}
-var VIEWPORT_PATTERN;
-var init_viewport = __esm({
-  "src/cdp/viewport.ts"() {
-    init_errors();
-    VIEWPORT_PATTERN = /^([1-9]\d*)x([1-9]\d*)$/;
-  }
-});
-
 // src/cdp/color-scheme.ts
 function parseColorScheme(value) {
   if (value === void 0) return void 0;
@@ -230494,6 +230579,60 @@ effects:
   }
 });
 
+// src/cdp/commands/page/touch.ts
+async function cmdPageTouch(parsed, _args) {
+  if (parsed.help) {
+    console.log(USAGE9);
+    return;
+  }
+  const events = parseTouchEvents(parsed.events);
+  if (events === null) return emitInvalidInput(parsed, "page touch", fact`received: --events=${parsed.events === void 0 ? "(missing)" : "invalid"}; expected a JSON array of 1..200 touch points with non-decreasing at.`);
+  const deps23 = pageInputDeps();
+  const settle = parsed.settle ?? (deps23.getActiveSession() === null ? 1e3 : 2500);
+  const { result } = await deps23.withPageAction({ ...parsed, command: "touch" }, { settleMs: settle }, async (client) => {
+    const live = client;
+    await live.send("Page.bringToFront");
+    const started = performance.now();
+    {
+      for (const e of events) {
+        const wait = e.at - (performance.now() - started);
+        if (wait > 0) await new Promise((resolve12) => setTimeout(resolve12, wait));
+        await live.send("Input.dispatchTouchEvent", {
+          type: e.type,
+          touchPoints: e.type === "touchEnd" || e.type === "touchCancel" ? [] : [{ x: e.x, y: e.y }]
+        });
+      }
+    }
+    return { durationMs: performance.now() - started };
+  });
+  emitResult(
+    {
+      tag: "touched",
+      attrs: { events: events.length, "duration-ms": Math.round(result.durationMs) },
+      summary: lineList([fact`dispatched ${events.length} touch point(s) over ${Math.round(result.durationMs)}ms`])
+    },
+    { json: parsed.json }
+  );
+}
+var USAGE9;
+var init_touch = __esm({
+  "src/cdp/commands/page/touch.ts"() {
+    init_leaf_grammar();
+    init_render();
+    init_click();
+    USAGE9 = `capture page touch --events <json> [--settle <ms>] \u2014 dispatch one timed touch gesture in a single command
+
+input:
+  --events <json>   required JSON array of 1..200 points {"type":"touchStart|touchMove|touchEnd|touchCancel","x":<css px>,"y":<css px>,"at":<ms>}; "at" is milliseconds from the first dispatch, non-decreasing, at most 60000. Coordinates are viewport CSS pixels.
+  --settle <ms>     network-settle window after the gesture (default: 1000; 2500 with an active session; 0 disables)
+  --target <tabId> | --url <pattern> | --port <n>  tab targeting; defaults to the active session tab
+output:
+  <touched events=\u2026 duration-ms=\u2026> \u2014 number of points dispatched and the measured gesture duration
+effects:
+  brings the tab to front, sends each point as Input.dispatchTouchEvent at its "at" offset. It never calls Emulation.setTouchEmulationEnabled, because disabling it also clears a session --viewport override.`;
+  }
+});
+
 // src/cdp/commands/page/index.ts
 async function pageMain(parsed, args) {
   const leaf = parsed.positional[0];
@@ -230515,6 +230654,8 @@ async function pageMain(parsed, args) {
       return cmdPageElements(rest, args);
     case "inspect":
       return inspectMain(rest, args);
+    case "touch":
+      return cmdPageTouch(rest, args);
     case "repeat":
       return cmdPageRepeat(rest, args);
     case void 0:
@@ -230537,6 +230678,7 @@ var init_page = __esm({
     init_elements();
     init_inspect();
     init_repeat();
+    init_touch();
     COMMAND_BLOCK2 = `<command name="page">
 verbs against the live session tab \u2014 act on it (click, type, scroll, navigate, exec, repeat) and inspect its current state (shot, elements, inspect)
 use when driving or inspecting the current live tab
@@ -230552,6 +230694,7 @@ use when driving or inspecting the current live tab
 <subcommand name="elements" description="actionable page elements" whenToUse="Use to discover targets for page interactions."/>
 <subcommand name="inspect" description="live-tab factual inventories" whenToUse="Use to read listeners, cardinality, frame lifecycle, or Resource Timing facts from the current tab."/>
 <subcommand name="repeat" description="repeat a declarative click/type sequence" whenToUse="Use to drive the same bounded interaction sequence over multiple iterations and retain per-iteration completion facts."/>
+<subcommand name="touch" description="timed touch gesture" whenToUse="Use to drive a whole touch gesture (long press, drag, swipe) with its own timing inside one command."/>
 </command>`;
   }
 });
@@ -230579,7 +230722,7 @@ function buildBrowserLaunchedResult(browser, swept) {
 }
 async function cmdTabLaunch(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE9);
+    console.log(USAGE10);
     return;
   }
   if (parsed.port !== void 0) assertPortUnbound(parsed.port);
@@ -230599,12 +230742,12 @@ async function cmdTabLaunch(parsed, _args) {
     { json: parsed.json }
   );
 }
-var USAGE9;
+var USAGE10;
 var init_launch = __esm({
   "src/cdp/commands/tab/launch.ts"() {
     init_browser_process();
     init_render();
-    USAGE9 = `capture tab launch \u2014 start a browser capture owns and report its CDP endpoint.
+    USAGE10 = `capture tab launch \u2014 start a browser capture owns and report its CDP endpoint.
 
 input:
   --url <url>     first page to open (default: about:blank)
@@ -230638,7 +230781,7 @@ function buildBrowserQuitResult(stopped, selector) {
 }
 async function cmdTabQuit(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE10);
+    console.log(USAGE11);
     return;
   }
   const token2 = parsed.positional[0];
@@ -230659,13 +230802,13 @@ async function cmdTabQuit(parsed, _args) {
     json: parsed.json
   });
 }
-var USAGE10;
+var USAGE11;
 var init_quit = __esm({
   "src/cdp/commands/tab/quit.ts"() {
     init_browser_process();
     init_errors();
     init_render();
-    USAGE10 = `capture tab quit \u2014 stop a browser capture started.
+    USAGE11 = `capture tab quit \u2014 stop a browser capture started.
 
 input:
   <port>          the port of a capture-launched browser (as reported by tab launch / tab list)
@@ -230732,7 +230875,7 @@ function errorMessage(err) {
 }
 async function cmdTabList(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE11);
+    console.log(USAGE12);
     return;
   }
   await sweepOwnedBrowsers();
@@ -230777,14 +230920,14 @@ async function cmdTabList(parsed, _args) {
   }
   emitResult(buildTabsResult(reachable, unreachable), { json: parsed.json });
 }
-var USAGE11, ARC_ENDPOINT_NOTE;
+var USAGE12, ARC_ENDPOINT_NOTE;
 var init_list = __esm({
   "src/cdp/commands/tab/list.ts"() {
     init_detect();
     init_targets();
     init_browser_process();
     init_render();
-    USAGE11 = `capture tab list \u2014 discover CDP endpoints and list the page tabs on each.
+    USAGE12 = `capture tab list \u2014 discover CDP endpoints and list the page tabs on each.
 
 input:
   --port <port>   probe one endpoint only, instead of discovering every localhost CDP endpoint; an active session's endpoint does not narrow it (CDP_PORT still pins one endpoint)
@@ -230821,7 +230964,7 @@ function errorMessage2(err) {
 }
 async function cmdTabOpen(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE12);
+    console.log(USAGE13);
     return;
   }
   const url = parsed.positional[0];
@@ -230846,14 +230989,14 @@ async function cmdTabOpen(parsed, _args) {
   }
   emitResult(buildTabOpenedResult(tab, port), { json: parsed.json });
 }
-var USAGE12;
+var USAGE13;
 var init_open = __esm({
   "src/cdp/commands/tab/open.ts"() {
     init_detect();
     init_errors();
     init_record();
     init_render();
-    USAGE12 = `capture tab open \u2014 open a URL in the browser and report the tab's target id.
+    USAGE13 = `capture tab open \u2014 open a URL in the browser and report the tab's target id.
 
 input:
   <url>           required \u2014 the URL to open; an existing tab already at it is reused unless --new
@@ -230875,7 +231018,7 @@ function buildTabClosedResult(tab, port) {
 }
 async function cmdTabClose(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE13);
+    console.log(USAGE14);
     return;
   }
   const target = parsed.positional[0] ?? (parsed.targetSource === "flag" ? parsed.target : void 0);
@@ -230933,7 +231076,7 @@ async function cmdTabClose(parsed, _args) {
   });
   emitResult(buildTabClosedResult(tab, port), { json: parsed.json });
 }
-var USAGE13;
+var USAGE14;
 var init_close = __esm({
   "src/cdp/commands/tab/close.ts"() {
     init_errors();
@@ -230942,7 +231085,7 @@ var init_close = __esm({
     init_session_context();
     init_coordinator();
     init_render();
-    USAGE13 = `capture tab close \u2014 close one explicitly identified background browser tab.
+    USAGE14 = `capture tab close \u2014 close one explicitly identified background browser tab.
 
 input:
   <target>        required \u2014 full tab target id or an unambiguous 8-character prefix
@@ -230994,7 +231137,7 @@ async function boundedLoadWait(tab) {
 }
 async function cmdTabReset(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE14);
+    console.log(USAGE15);
     return;
   }
   const url = parsed.positional[0];
@@ -231035,7 +231178,7 @@ async function cmdTabReset(parsed, _args) {
     }
   });
 }
-var USAGE14, deps5;
+var USAGE15, deps5;
 var init_reset = __esm({
   "src/cdp/commands/tab/reset.ts"() {
     init_detect();
@@ -231046,7 +231189,7 @@ var init_reset = __esm({
     init_errors();
     init_handle();
     init_render();
-    USAGE14 = `capture tab reset \u2014 abandon a stuck tab and open a fresh one at the URL.
+    USAGE15 = `capture tab reset \u2014 abandon a stuck tab and open a fresh one at the URL.
 
 input:
   <url>           required \u2014 the URL the fresh tab opens at
@@ -231060,47 +231203,6 @@ effects: opens a new background browser tab (the old tab is left behind, not clo
       createClient: (webSocketDebuggerUrl) => new CDPClient(webSocketDebuggerUrl),
       lifecycle: {}
     };
-  }
-});
-
-// src/cdp/bridge/client.ts
-function sendBridgeRequest(socketPath, req) {
-  const wireTimeoutMs = (req.timeoutMs ?? 1e4) + 5e3;
-  return new Promise((resolve12, reject) => {
-    const reqId = ++reqCounter;
-    const socket = net4.createConnection(socketPath);
-    let buffer = "";
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error(`Bridge request timed out after ${wireTimeoutMs}ms (socket: ${socketPath})`));
-    }, wireTimeoutMs);
-    socket.on("connect", () => {
-      socket.write(JSON.stringify({ ...req, reqId }) + "\n");
-    });
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf-8");
-      const idx = buffer.indexOf("\n");
-      if (idx < 0) return;
-      clearTimeout(timer);
-      const line4 = buffer.slice(0, idx);
-      socket.end();
-      try {
-        resolve12(JSON.parse(line4));
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-    socket.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-  });
-}
-var net4, reqCounter;
-var init_client3 = __esm({
-  "src/cdp/bridge/client.ts"() {
-    net4 = __toESM(require("net"));
-    reqCounter = 0;
   }
 });
 
@@ -231118,7 +231220,7 @@ function buildNetworkResult(mode, target) {
 }
 async function cmdTabNetwork(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE15);
+    console.log(USAGE16);
     return;
   }
   const mode = parsed.positional[0];
@@ -231215,7 +231317,7 @@ async function cmdTabNetwork(parsed, _args) {
   }
   emitResult(buildNetworkResult(mode, targetId), { json: parsed.json });
 }
-var fs18, USAGE15;
+var fs18, USAGE16;
 var init_network = __esm({
   "src/cdp/commands/tab/network.ts"() {
     fs18 = __toESM(require("node:fs"));
@@ -231226,7 +231328,7 @@ var init_network = __esm({
     init_client2();
     init_handle();
     init_render();
-    USAGE15 = `capture tab network \u2014 toggle connection-level network emulation for the active session's held tab.
+    USAGE16 = `capture tab network \u2014 toggle connection-level network emulation for the active session's held tab.
 
 input:
   <offline|online>   required \u2014 offline blocks HTTP requests and drops WebSocket connections; online restores connectivity
@@ -240188,7 +240290,7 @@ function errorSections(details) {
 }
 async function cmdMeasureSnap(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE16);
+    console.log(USAGE17);
     return;
   }
   const captures = [];
@@ -240242,7 +240344,7 @@ async function cmdMeasureSnap(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var fs24, path30, import_crypto2, USAGE16;
+var fs24, path30, import_crypto2, USAGE17;
 var init_snap = __esm({
   "src/cdp/commands/measure/snap.ts"() {
     fs24 = __toESM(require("fs"));
@@ -240264,7 +240366,7 @@ var init_snap = __esm({
     init_artifact();
     init_errors();
     init_render();
-    USAGE16 = `capture measure snap [url|snap] \u2014 drive the page and write one settled snapshot substrate directory
+    USAGE17 = `capture measure snap [url|snap] \u2014 drive the page and write one settled snapshot substrate directory
 
 input:
   [url|snap]                  a URL is loaded fresh before capture: the active session's tab (or the --target tab) is navigated to it, so that tab ends on the URL; with no session and no --target, a new tab is opened on the browser (--port), loaded, captured and closed. A snap id or absolute path re-captures states over that base snapshot. Outside a session a URL writes under a private one-shot session; with an active session, snapshots are written under it and later resolve by snap id
@@ -240750,7 +240852,7 @@ function contrastHeadline(detail) {
 }
 async function cmdMeasureCheck(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE17);
+    console.log(USAGE18);
     return;
   }
   if (parsed.positional.length > 1) {
@@ -240827,7 +240929,7 @@ async function cmdMeasureCheck(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE17, DEFAULT_FINDING_LIMIT;
+var USAGE18, DEFAULT_FINDING_LIMIT;
 var init_check2 = __esm({
   "src/cdp/commands/measure/check.ts"() {
     init_selection();
@@ -240836,7 +240938,7 @@ var init_check2 = __esm({
     init_render();
     init_snap();
     init_check();
-    USAGE17 = `capture measure check [url|snap] \u2014 read threshold/fact measurements from a settled snapshot
+    USAGE18 = `capture measure check [url|snap] \u2014 read threshold/fact measurements from a settled snapshot
 
 input:
   [url|snap]      a URL creates one one-shot snapshot first; a snap id or absolute path is read without re-driving the browser
@@ -241236,7 +241338,7 @@ function provenanceLines(records) {
 }
 async function cmdMeasureDiff(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE18);
+    console.log(USAGE19);
     return;
   }
   if (parsed.positional.length > 0 || !parsed.before || !parsed.after) {
@@ -241300,13 +241402,13 @@ async function cmdMeasureDiff(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE18;
+var USAGE19;
 var init_diff3 = __esm({
   "src/cdp/commands/measure/diff.ts"() {
     init_artifact();
     init_diff2();
     init_render();
-    USAGE18 = `capture measure diff \u2014 structured before/after diff over two settled snapshots
+    USAGE19 = `capture measure diff \u2014 structured before/after diff over two settled snapshots
 
 input:
   --before <snap>   earlier snapshot id or absolute path (required; no positional target \u2014 both snapshots must already exist)
@@ -241509,7 +241611,7 @@ function errorResult(message, status) {
 }
 async function cmdMeasureCensus(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE19);
+    console.log(USAGE20);
     return;
   }
   if (parsed.positional.length) {
@@ -241540,7 +241642,7 @@ async function cmdMeasureCensus(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var fs28, USAGE19;
+var fs28, USAGE20;
 var init_census2 = __esm({
   "src/cdp/commands/measure/census.ts"() {
     fs28 = __toESM(require("fs"));
@@ -241548,7 +241650,7 @@ var init_census2 = __esm({
     init_artifact();
     init_render();
     init_census();
-    USAGE19 = `capture measure census --axis <axis> \u2014 value distributions and token-audit facts across one or more settled snapshots
+    USAGE20 = `capture measure census --axis <axis> \u2014 value distributions and token-audit facts across one or more settled snapshots
 
 input:
   --axis <axis>       color|font|spacing|radius|shadow|animation|geometry|media|queries (required)
@@ -242243,7 +242345,7 @@ function requestedSectionsFirst(sections, parsed) {
 }
 async function cmdMeasureExplain(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE20);
+    console.log(USAGE21);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -242329,13 +242431,13 @@ async function cmdMeasureExplain(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE20;
+var USAGE21;
 var init_explain2 = __esm({
   "src/cdp/commands/measure/explain.ts"() {
     init_explain();
     init_artifact();
     init_render();
-    USAGE20 = `capture measure explain <snap> --selector <sel> \u2014 per-element cascade, ink-box, stacking, and clipping measurements over one snapshot
+    USAGE21 = `capture measure explain <snap> --selector <sel> \u2014 per-element cascade, ink-box, stacking, and clipping measurements over one snapshot
 
 input:
   <snap>             snapshot id in the active session or absolute artifact path (required)
@@ -242534,7 +242636,7 @@ function invalidInput3(message) {
 }
 async function cmdMeasureText(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE21);
+    console.log(USAGE22);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -242606,13 +242708,13 @@ async function cmdMeasureText(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE21;
+var USAGE22;
 var init_text3 = __esm({
   "src/cdp/commands/measure/text.ts"() {
     init_artifact();
     init_render();
     init_text2();
-    USAGE21 = `capture measure text <snap> --selector <target> \u2014 direct DOM content text, font, recorded color-model contrast, and provenance from one settled snapshot
+    USAGE22 = `capture measure text <snap> --selector <target> \u2014 direct DOM content text, font, recorded color-model contrast, and provenance from one settled snapshot
 
 input:
   <snap>               snapshot id in the active session or absolute artifact path (required)
@@ -242889,7 +242991,7 @@ async function cmdMeasureSweep(parsed, args) {
 async function runMeasureSweep(parsed, _args, overrides = {}) {
   const dependencies = { ...defaultDependencies, ...overrides };
   if (parsed.help) {
-    console.log(USAGE22);
+    console.log(USAGE23);
     return;
   }
   if (parsed.positional.length > 1) {
@@ -243001,7 +243103,7 @@ async function runMeasureSweep(parsed, _args, overrides = {}) {
     process.exitCode = 1;
   }
 }
-var fs31, path36, import_crypto3, USAGE22, SAMPLE_LIMIT, defaultDependencies, parsePositive;
+var fs31, path36, import_crypto3, USAGE23, SAMPLE_LIMIT, defaultDependencies, parsePositive;
 var init_sweep2 = __esm({
   "src/cdp/commands/measure/sweep.ts"() {
     fs31 = __toESM(require("fs"));
@@ -243015,7 +243117,7 @@ var init_sweep2 = __esm({
     init_errors();
     init_leaf_grammar();
     init_sweep();
-    USAGE22 = `capture measure sweep [url] --axis <axis> \u2014 responsive/environment sampling with recursive bracketing of observed state changes
+    USAGE23 = `capture measure sweep [url] --axis <axis> \u2014 responsive/environment sampling with recursive bracketing of observed state changes
 
 input:
   [url]                     match an existing page tab by URL; this does not open a URL \u2014 run inside \`capture session start --url \u2026\` when no matching tab exists
@@ -243156,7 +243258,7 @@ function recoveryResult(err) {
 }
 async function cmdMeasureMapFocus(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE23);
+    console.log(USAGE24);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -243180,14 +243282,14 @@ async function cmdMeasureMapFocus(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE23;
+var USAGE24;
 var init_map_focus2 = __esm({
   "src/cdp/commands/measure/map-focus.ts"() {
     init_snap();
     init_map_focus();
     init_artifact();
     init_render();
-    USAGE23 = `capture measure map focus [url|snap] \u2014 keyboard traversal facts recorded in a snapshot's focus.json
+    USAGE24 = `capture measure map focus [url|snap] \u2014 keyboard traversal facts recorded in a snapshot's focus.json
 
 input:
   [url|snap]   required target: a URL creates a settled snapshot first; a snapshot id or absolute path is read without re-driving the browser
@@ -243404,7 +243506,7 @@ async function runMeasureMapScroll(parsed, deps23 = {}) {
   const captureSnap = deps23.captureSnap ?? captureMeasureSnap;
   const emit = deps23.emit ?? emitResult;
   if (parsed.help) {
-    console.log(USAGE24);
+    console.log(USAGE25);
     return;
   }
   if (parsed.positional.length > 1) {
@@ -243458,14 +243560,14 @@ async function runMeasureMapScroll(parsed, deps23 = {}) {
 async function cmdMeasureMapScroll(parsed, _args) {
   await runMeasureMapScroll(parsed);
 }
-var USAGE24;
+var USAGE25;
 var init_map_scroll2 = __esm({
   "src/cdp/commands/measure/map-scroll.ts"() {
     init_snap();
     init_artifact();
     init_render();
     init_map_scroll();
-    USAGE24 = `capture measure map scroll [url|snap] \u2014 scroll-container topology recorded in a snapshot's scroll.json
+    USAGE25 = `capture measure map scroll [url|snap] \u2014 scroll-container topology recorded in a snapshot's scroll.json
 
 input:
   [url|snap]   required target: a URL creates a settled snapshot first; a snapshot id from the active session or an absolute snapshot artifact path is read without re-driving the browser
@@ -243670,7 +243772,7 @@ function errorResult2(err) {
 }
 async function cmdMeasureMapLayers(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE25);
+    console.log(USAGE26);
     return;
   }
   if (parsed.positional.length > 1) {
@@ -243703,14 +243805,14 @@ async function cmdMeasureMapLayers(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE25;
+var USAGE26;
 var init_map_layers2 = __esm({
   "src/cdp/commands/measure/map-layers.ts"() {
     init_snap();
     init_map_layers();
     init_artifact();
     init_render();
-    USAGE25 = `capture measure map layers [url|snap] \u2014 paint/compositor facts recorded in a snapshot's layers.json
+    USAGE26 = `capture measure map layers [url|snap] \u2014 paint/compositor facts recorded in a snapshot's layers.json
 
 input:
   [url|snap]   required target: a URL creates a settled snapshot first; a snapshot id or absolute path is read without re-driving the browser
@@ -244196,7 +244298,7 @@ function recoveryResult2(err) {
 }
 async function cmdMeasureMapAx(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE26);
+    console.log(USAGE27);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -244220,14 +244322,14 @@ async function cmdMeasureMapAx(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE26;
+var USAGE27;
 var init_map_ax2 = __esm({
   "src/cdp/commands/measure/map-ax.ts"() {
     init_snap();
     init_map_ax();
     init_artifact();
     init_render();
-    USAGE26 = `capture measure map ax [url|snap] \u2014 accessibility-tree facts recorded in a snapshot's ax.json joined against geometry.json
+    USAGE27 = `capture measure map ax [url|snap] \u2014 accessibility-tree facts recorded in a snapshot's ax.json joined against geometry.json
 
 input:
   [url|snap]   required target: a URL creates a settled snapshot first; a snapshot id or absolute path is read without re-driving the browser
@@ -244383,7 +244485,7 @@ function invalidInput4(message) {
 }
 async function cmdMeasureMapPaint(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE27);
+    console.log(USAGE28);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -244417,7 +244519,7 @@ async function cmdMeasureMapPaint(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var USAGE27;
+var USAGE28;
 var init_map_paint = __esm({
   "src/cdp/commands/measure/map-paint.ts"() {
     init_artifact();
@@ -244425,7 +244527,7 @@ var init_map_paint = __esm({
     init_ink();
     init_ink_source();
     init_render();
-    USAGE27 = `capture measure map paint <snap> --selector <target> [--state <name>] \u2014 recorded AABB coverage by elements painted above one target
+    USAGE28 = `capture measure map paint <snap> --selector <target> [--state <name>] \u2014 recorded AABB coverage by elements painted above one target
 
 input:
   <snap>              snapshot id in the active session or absolute artifact path (required)
@@ -244635,7 +244737,7 @@ var init_recorder = __esm({
 // src/cdp/commands/motion/rec.ts
 async function cmdMotionRec(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE28);
+    console.log(USAGE29);
     return;
   }
   const lifecycleError = validateLifecycleInputs(parsed);
@@ -245172,7 +245274,7 @@ function listRecordingArtifacts(recDir) {
   }
   return names.sort().map((name) => ({ name }));
 }
-var fs33, path38, crypto12, import_child_process3, deps6, USAGE28, DoActionError;
+var fs33, path38, crypto12, import_child_process3, deps6, USAGE29, DoActionError;
 var init_rec = __esm({
   "src/cdp/commands/motion/rec.ts"() {
     fs33 = __toESM(require("fs"));
@@ -245206,7 +245308,7 @@ var init_rec = __esm({
       stopComposedRecorder,
       encodeVideo: encodeVideoIfAvailable
     };
-    USAGE28 = `capture motion rec \u2014 record the page over time: composed (whatever the active session does between --start and --stop) or one-shot (one scripted action on a URL or the active session tab).
+    USAGE29 = `capture motion rec \u2014 record the page over time: composed (whatever the active session does between --start and --stop) or one-shot (one scripted action on a URL or the active session tab).
 
 input:
   [url] --do <action>       one-shot: open <url> (or record the active session tab when <url> is omitted), record one action, finalize
@@ -245530,7 +245632,7 @@ var init_mask = __esm({
 // src/cdp/commands/motion/mask.ts
 async function cmdMotionMask(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE29);
+    console.log(USAGE30);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -245593,7 +245695,7 @@ function emitCommandError2(parsed, status, message) {
   }, { json: parsed.json });
   process.exitCode = 1;
 }
-var DEFAULT_REGION_LIMIT, USAGE29;
+var DEFAULT_REGION_LIMIT, USAGE30;
 var init_mask2 = __esm({
   "src/cdp/commands/motion/mask.ts"() {
     init_selection();
@@ -245601,7 +245703,7 @@ var init_mask2 = __esm({
     init_artifact();
     init_render();
     DEFAULT_REGION_LIMIT = 20;
-    USAGE29 = `capture motion mask <rec> \u2014 motion-diff composite image plus per-region facts over a finalized recording
+    USAGE30 = `capture motion mask <rec> \u2014 motion-diff composite image plus per-region facts over a finalized recording
 
 input:
   <rec>          recording id in the active session or an absolute recording path (required; the recording must be finalized)
@@ -245739,7 +245841,7 @@ var init_timeline = __esm({
 // src/cdp/commands/motion/timeline.ts
 async function cmdMotionTimeline(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE30);
+    console.log(USAGE31);
     return;
   }
   const recArg = parsed.positional[0];
@@ -245837,13 +245939,13 @@ function emitCommandError3(parsed, status, message, recovery, ref, state) {
   emitResult(result, { json: parsed.json });
   process.exitCode = 1;
 }
-var USAGE30;
+var USAGE31;
 var init_timeline2 = __esm({
   "src/cdp/commands/motion/timeline.ts"() {
     init_artifact();
     init_timeline();
     init_render();
-    USAGE30 = `capture motion timeline <rec> --element <sel> \u2014 per-frame geometry/scroll/property timeline for one element across a finalized recording
+    USAGE31 = `capture motion timeline <rec> --element <sel> \u2014 per-frame geometry/scroll/property timeline for one element across a finalized recording
 
 input:
   <rec>             recording id in the active session or an absolute recording path (required; the recording must be finalized)
@@ -246113,7 +246215,7 @@ var init_jank = __esm({
 // src/cdp/commands/motion/jank.ts
 async function cmdMotionJank(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE31);
+    console.log(USAGE32);
     return;
   }
   if (parsed.positional.length !== 1 || !parsed.positional[0]) {
@@ -246202,13 +246304,13 @@ function emitCommandError4(parsed, status, message, recovery) {
   emitResult(result, { json: parsed.json });
   process.exitCode = 1;
 }
-var USAGE31;
+var USAGE32;
 var init_jank2 = __esm({
   "src/cdp/commands/motion/jank.ts"() {
     init_artifact();
     init_render();
     init_jank();
-    USAGE31 = `capture motion jank <rec> \u2014 long-task-record and layout-shift facts over a finalized recording
+    USAGE32 = `capture motion jank <rec> \u2014 long-task-record and layout-shift facts over a finalized recording
 
 input:
   <rec>   recording id in the active session or an absolute recording path (required; the recording must be finalized)
@@ -246463,7 +246565,7 @@ function emitError(parsed, status, message, sections) {
 }
 async function cmdMotionResponse(parsed, _args) {
   if (parsed.help) {
-    console.log(USAGE32);
+    console.log(USAGE33);
     return;
   }
   if (parsed.positional.length !== 1) {
@@ -246504,13 +246606,13 @@ async function cmdMotionResponse(parsed, _args) {
     return emitError(parsed, "response_unavailable", err instanceof Error ? err.message : String(err));
   }
 }
-var USAGE32;
+var USAGE33;
 var init_response2 = __esm({
   "src/cdp/commands/motion/response.ts"() {
     init_render();
     init_artifact();
     init_response();
-    USAGE32 = `capture motion response <rec> \u2014 input-to-settled response timeline over a finalized recording
+    USAGE33 = `capture motion response <rec> \u2014 input-to-settled response timeline over a finalized recording
 
 input:
   <rec>                recording id in the active session or an absolute recording path (required; the recording must be finalized)
