@@ -18,7 +18,7 @@ input:
 output:
   <touched events=… duration-ms=…> — number of points dispatched and the measured gesture duration
 effects:
-  brings the tab to front, enables touch emulation on it for the command, sends each point as Input.dispatchTouchEvent at its "at" offset, then disables emulation.`;
+  brings the tab to front, sends each point as Input.dispatchTouchEvent at its "at" offset. It never calls Emulation.setTouchEmulationEnabled, because disabling it also clears a session --viewport override.`;
 
 export async function cmdPageTouch(parsed: ParsedArgs, _args: string[]): Promise<void> {
   if (parsed.help) {
@@ -34,9 +34,8 @@ export async function cmdPageTouch(parsed: ParsedArgs, _args: string[]): Promise
     const live = client as unknown as LiveClient;
     // Tabs capture opens are background tabs; Chrome never acks input to a hidden tab.
     await live.send('Page.bringToFront');
-    await live.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
     const started = performance.now();
-    try {
+    {
       for (const e of events) {
         const wait = e.at - (performance.now() - started);
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
@@ -45,8 +44,6 @@ export async function cmdPageTouch(parsed: ParsedArgs, _args: string[]): Promise
           touchPoints: e.type === 'touchEnd' || e.type === 'touchCancel' ? [] : [{ x: e.x, y: e.y }],
         });
       }
-    } finally {
-      await live.send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => undefined);
     }
     return { durationMs: performance.now() - started };
   });
