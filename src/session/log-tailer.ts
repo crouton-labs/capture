@@ -39,6 +39,8 @@ const READINESS_FD = 3;
 const WORKER_MS = /^[1-9][0-9]{0,6}$/;
 const CONTROL_MESSAGE_LIMIT = 4096;
 const WORKER_CHILD_EXIT_TIMEOUT_MS = 2_000;
+const DRAIN_QUIET_MS = 300;
+const DRAIN_MAX_WAIT_MS = 2_000;
 
 export interface LogTailWorld {
   /** Node argv before the hidden route token. */
@@ -505,6 +507,7 @@ export async function runLogTailer(argv: string[]): Promise<void> {
   let ownedSocket: { dev: string; ino: string } | undefined;
   let ready = false;
   let exitCode = 0;
+  let lastTailOutputAt = Date.now();
   let orphanCheck: NodeJS.Timeout | undefined;
   let confirmDeadline: NodeJS.Timeout | undefined;
   const clearConfirmDeadline = (): void => {
@@ -602,6 +605,7 @@ export async function runLogTailer(argv: string[]): Promise<void> {
     tailExited = waitForChild(tail);
     reader = readline.createInterface({ input: tail.stdout!, crlfDelay: Infinity });
     reader.once('close', () => { readerClosed = true; });
+    tail.stdout!.on('data', () => { lastTailOutputAt = Date.now(); });
     reader.on('line', line => {
       try { fs.writeSync(1, `${new Date().toISOString()} ${line}\n`); }
       catch { requestStop?.('fatal'); }
@@ -625,6 +629,15 @@ export async function runLogTailer(argv: string[]): Promise<void> {
 
     const reason = await stopped;
     exitCode = reason === 'drain' ? 0 : 1;
+    // `tail -f` reads appended bytes asynchronously; stopping it at once loses
+    // lines appended just before the drain. Wait until it has been silent.
+    if (reason === 'drain') {
+      const deadline = Date.now() + DRAIN_MAX_WAIT_MS;
+      lastTailOutputAt = Date.now();
+      while (Date.now() < deadline && Date.now() - lastTailOutputAt < DRAIN_QUIET_MS) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
     await stopWorkerChild(tail, tailExited);
     if (reader && !readerClosed) {
       const drained = await resolvesWithin(new Promise<void>(resolve => reader!.once('close', () => resolve())), WORKER_CHILD_EXIT_TIMEOUT_MS);
