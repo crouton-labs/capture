@@ -494,7 +494,8 @@ export async function launchOwnedBrowser(options: LaunchOptions): Promise<OwnedB
     // A headed window on a locked or covered screen counts as occluded, and Chrome then
     // stops compositing: no Page.screencastFrame fires although the DOM keeps changing.
     '--disable-backgrounding-occluded-windows',
-    ...(options.headless ? ['--headless=new'] : []),
+    // A headless run has no user listening; keep page audio off the Mac's speakers (Web Audio still runs).
+    ...(options.headless ? ['--headless=new', '--mute-audio'] : []),
     options.url ?? 'about:blank',
   ];
   const child = spawn(executablePath.path, args, { detached: true, stdio: 'ignore' });
