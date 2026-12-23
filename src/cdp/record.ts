@@ -48,7 +48,7 @@ export async function readReadyStateWithRetry(
   }
 }
 
-async function waitForLoad(client: CDPClient, url: string, timeout: number): Promise<boolean> {
+async function untilLoaded(client: CDPClient, url: string, timeout: number): Promise<boolean> {
   await client.waitReady();
   // Arm the event before checking readyState: the load event may fire while
   // the readiness query is in flight.
@@ -58,42 +58,34 @@ async function waitForLoad(client: CDPClient, url: string, timeout: number): Pro
   return true;
 }
 
-export async function navigateAndWait(
-  port: number,
-  url: string,
-  options: { timeout?: number; forceNew?: boolean } = {},
-): Promise<{ tab: CDPTarget; loading: boolean }> {
-  const timeout = options.timeout ?? 10000;
-
-  // Check if tab already exists (unless forceNew requested)
-  if (!options.forceNew) {
-    const existing = await findTab(port, url);
-    if (existing) {
-      return { tab: existing, loading: false };
-    }
-  }
-
-  // Open new tab
-  const tab = await openTab(port, url);
+/** Waits for the tab's page to load; false when it has not within `timeout`. */
+export async function waitForLoad(tab: CDPTarget, url: string, timeout = 10_000): Promise<boolean> {
   if (!tab.webSocketDebuggerUrl) {
-    throw new Error('New tab has no WebSocket debugger URL');
+    throw new Error('Tab has no WebSocket debugger URL');
   }
-
-  // Wait for page load. A page that has not loaded in time is still an open tab,
-  // so the wait ends without an error and the caller gets the tab either way.
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => resolve(false), timeout);
   });
   // The connect limit is longer than the wait, so a slow connect ends the wait too.
   const client = new CDPClient(tab.webSocketDebuggerUrl, timeout * 2);
-  let loaded: boolean;
   try {
-    loaded = await Promise.race([timedOut, waitForLoad(client, url, timeout)]);
+    return await Promise.race([timedOut, untilLoaded(client, url, timeout)]);
   } finally {
     clearTimeout(timer);
     client.close();
   }
+}
+
+export async function navigateAndWait(
+  port: number,
+  url: string,
+  options: { forceNew?: boolean } = {},
+): Promise<{ tab: CDPTarget; loading: boolean }> {
+  const existing = options.forceNew ? null : await findTab(port, url);
+  const tab = existing ?? await openTab(port, url);
+  // A page that has not loaded in time is still an open tab, so the caller gets the tab either way.
+  const loaded = await waitForLoad(tab, url);
 
   // Refresh target info — find by ID to avoid returning a different tab with same URL
   const targets = await listTargets(port);

@@ -5612,6 +5612,7 @@ __export(browser_process_exports, {
   IDLE_REAP_MS: () => IDLE_REAP_MS,
   assertPortUnbound: () => assertPortUnbound,
   launchOwnedBrowser: () => launchOwnedBrowser,
+  markBrowsersInUse: () => markBrowsersInUse,
   ownedBrowsersByPort: () => ownedBrowsersByPort,
   parseOwnedBrowser: () => parseOwnedBrowser,
   quitOwnedBrowsers: () => quitOwnedBrowsers,
@@ -5733,13 +5734,18 @@ async function serveBrowserIdleStop(token2) {
   }
 }
 function touchOwnedBrowser(port) {
+  usedPorts.add(port);
   const record5 = readOwnedBrowsers().find((candidate) => candidate.port === port);
   if (!record5) return;
   writeJsonPrivate(recordPath(record5.token), { ...record5, lastUsedAt: (/* @__PURE__ */ new Date()).toISOString() });
 }
+function markBrowsersInUse(port) {
+  if (port !== void 0) touchOwnedBrowser(port);
+  setInterval(() => usedPorts.forEach(touchOwnedBrowser), IDLE_CHECK_MS).unref();
+}
 function ownedBrowsersByPort() {
   const byPort = /* @__PURE__ */ new Map();
-  for (const record5 of readOwnedBrowsers()) if (record5.port !== null) byPort.set(record5.port, record5);
+  for (const record5 of readOwnedBrowsers()) if (record5.port !== null && processOwnership(record5) !== "gone") byPort.set(record5.port, record5);
   return byPort;
 }
 async function quitOwnedBrowsers(selector) {
@@ -5865,7 +5871,12 @@ async function launchOwnedBrowser(options) {
     lastUsedAt: now
   };
   writeJsonPrivate(recordPath(token2), record5);
-  (0, import_node_child_process2.spawn)(process.execPath, [...process.execArgv, process.argv[1], "__browser-idle-serve", token2], { detached: true, stdio: "ignore" }).unref();
+  (0, import_node_child_process2.spawn)(process.execPath, [...process.execArgv, process.argv[1], "__browser-idle-serve", token2], {
+    // The launch directory may be deleted while the browser runs, and reading a record needs a working directory that exists.
+    cwd: "/",
+    detached: true,
+    stdio: "ignore"
+  }).unref();
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (; ; ) {
     const port = options.port ?? devToolsPort(profileDir);
@@ -5885,7 +5896,7 @@ async function launchOwnedBrowser(options) {
     await sleep(READY_POLL_MS);
   }
 }
-var import_node_child_process2, crypto2, fs2, os2, path2, IDLE_REAP_MS, IDLE_CHECK_MS, READY_TIMEOUT_MS, READY_POLL_MS, ENDPOINT_PROBE_MS, TERM_GRACE_MS, KILL_GRACE_MS, RECORD_TOKEN, SOURCES, ISO, PUPPETEER_RELATIVE, SYSTEM_PATHS;
+var import_node_child_process2, crypto2, fs2, os2, path2, IDLE_REAP_MS, IDLE_CHECK_MS, READY_TIMEOUT_MS, READY_POLL_MS, ENDPOINT_PROBE_MS, TERM_GRACE_MS, KILL_GRACE_MS, RECORD_TOKEN, SOURCES, ISO, usedPorts, PUPPETEER_RELATIVE, SYSTEM_PATHS;
 var init_browser_process = __esm({
   "src/cdp/browser-process.ts"() {
     import_node_child_process2 = require("node:child_process");
@@ -5907,6 +5918,7 @@ var init_browser_process = __esm({
     RECORD_TOKEN = /^[0-9a-f]{16}$/;
     SOURCES = ["CAPTURE_BROWSER", "puppeteer-cache", "system"];
     ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+    usedPorts = /* @__PURE__ */ new Set();
     PUPPETEER_RELATIVE = {
       "darwin-arm64": {
         chrome: "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
@@ -6151,6 +6163,8 @@ async function closeTarget(port, targetId) {
     if (result?.success === false) {
       throw new Error(`Target.closeTarget reported no close for target ${targetId} on port ${port}.`);
     }
+  } catch (error4) {
+    if (!(error4 instanceof Error && error4.message === "No target with given id found")) throw error4;
   } finally {
     client.close();
   }
@@ -9047,37 +9061,33 @@ async function readReadyStateWithRetry(client, timeout) {
     }
   }
 }
-async function waitForLoad(client, url, timeout) {
+async function untilLoaded(client, url, timeout) {
   await client.waitReady();
   const loadEvent = new Promise((resolve12) => client.on("Page.loadEventFired", () => resolve12()));
   await client.send("Page.enable");
   if (url !== "about:blank" && await readReadyStateWithRetry(client, timeout) !== "complete") await loadEvent;
   return true;
 }
-async function navigateAndWait(port, url, options = {}) {
-  const timeout = options.timeout ?? 1e4;
-  if (!options.forceNew) {
-    const existing = await findTab(port, url);
-    if (existing) {
-      return { tab: existing, loading: false };
-    }
-  }
-  const tab = await openTab(port, url);
+async function waitForLoad(tab, url, timeout = 1e4) {
   if (!tab.webSocketDebuggerUrl) {
-    throw new Error("New tab has no WebSocket debugger URL");
+    throw new Error("Tab has no WebSocket debugger URL");
   }
   let timer;
   const timedOut = new Promise((resolve12) => {
     timer = setTimeout(() => resolve12(false), timeout);
   });
   const client = new CDPClient(tab.webSocketDebuggerUrl, timeout * 2);
-  let loaded;
   try {
-    loaded = await Promise.race([timedOut, waitForLoad(client, url, timeout)]);
+    return await Promise.race([timedOut, untilLoaded(client, url, timeout)]);
   } finally {
     clearTimeout(timer);
     client.close();
   }
+}
+async function navigateAndWait(port, url, options = {}) {
+  const existing = options.forceNew ? null : await findTab(port, url);
+  const tab = existing ?? await openTab(port, url);
+  const loaded = await waitForLoad(tab, url);
   const targets = await listTargets(port);
   const refreshed = targets.find((t) => t.id === tab.id);
   if (!refreshed) {
@@ -17040,8 +17050,9 @@ async function applyActiveSessionNetworkConditions(client, session, targetId) {
     uploadThroughput: offline ? 0 : -1
   });
 }
-async function emulateFocus(client, tab) {
-  if (tab.type === "page") await client.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+function emulateFocus(client, tab) {
+  if (tab.type === "page") client.send("Emulation.setFocusEmulationEnabled", { enabled: true }, 1e3).catch(() => {
+  });
 }
 function setupDeadlineMs(parsed) {
   return parsed.timeoutMs ?? DEFAULT_SETUP_DEADLINE_MS;
@@ -17103,8 +17114,7 @@ async function connectForCommand(parsed) {
   if (activeSession2 && shouldRouteToRecorder(activeSession2, parsed)) {
     const routed = connectToActiveRecorder(activeSession2, parsed);
     await applyActiveSessionNetworkConditions(routed.client, activeSession2, routed.tab.id);
-    await withinDeadline(setupDeadlineMs(parsed), "Emulating focus on the tab", emulateFocus(routed.client, routed.tab));
-    if (activeSession2.port) touchOwnedBrowser(activeSession2.port);
+    emulateFocus(routed.client, routed.tab);
     return routed;
   }
   let resolved;
@@ -17152,7 +17162,7 @@ async function connectForCommand(parsed) {
   try {
     await client.waitReady();
     await withinDeadline(setupDeadlineMs(parsed), "Restoring the session network state", applyActiveSessionNetworkConditions(client, seams.getActiveSession(), tab.id));
-    await withinDeadline(setupDeadlineMs(parsed), "Emulating focus on the tab", emulateFocus(client, tab));
+    emulateFocus(client, tab);
     return { client, tab };
   } catch (err) {
     client.close();
@@ -17269,7 +17279,6 @@ var init_connection = __esm({
     fs14 = __toESM(require("fs"));
     import_node_perf_hooks2 = require("node:perf_hooks");
     init_client();
-    init_browser_process();
     init_detect();
     init_targets();
     init_console_recorder();
@@ -246784,12 +246793,13 @@ async function handleStop2(parsed) {
   }
 }
 async function handleOneShot2(parsed) {
-  const active = getActiveSession();
+  const session = getActiveSession();
+  const active = session?.targetId ? session : null;
   assertSessionPort(active, parsed.port);
   const url = parsed.positional[0];
   const durationMs = parsed.duration ?? 3e3;
   if (!Number.isFinite(durationMs) || durationMs < 0) return commandError(parsed, "invalid_duration", "--duration must be a non-negative number of seconds.");
-  if (!active?.targetId && !url) return commandError(parsed, "no_session_target", "perf trace without a URL requires an active session tab.");
+  if (!active && !url) return commandError(parsed, "no_session_target", "perf trace without a URL requires an active session tab.");
   let host;
   let started;
   let ownedTab;
@@ -246797,7 +246807,7 @@ async function handleOneShot2(parsed) {
     const port = active?.port ?? parsed.port ?? await detectCdpPort();
     const sessionDir2 = active?.dir ?? oneShotDir(parsed.artifactDir);
     const targetId = active?.targetId ?? (await openTab(port, "about:blank")).id;
-    if (!active?.targetId) ownedTab = { port, id: targetId };
+    if (!active) ownedTab = { port, id: targetId };
     const run = async () => {
       host = await ensureHost(sessionDir2, port, targetId);
       started = await startTrace(host);
@@ -267014,13 +267024,16 @@ async function cmdHeapSnapshot(parsed) {
   }
   const port = selectedPort ?? await detectCdpPort();
   let snapshotDir;
-  const targetId = url ? (await openTab(port, url)).id : active.targetId;
+  const opened = url ? await openTab(port, url) : null;
+  const targetId = opened?.id ?? active.targetId;
+  let loading = false;
   let target;
   try {
-    snapshotDir = url ? await collect(oneshotHeapDir(parsed.artifactDir), port, targetId) : await withSessionLifecycle(active.dir, () => collect(active.dir, port, targetId));
+    if (opened) loading = !await waitForLoad(opened, url);
+    snapshotDir = opened ? await collect(oneshotHeapDir(parsed.artifactDir), port, targetId) : await withSessionLifecycle(active.dir, () => collect(active.dir, port, targetId));
     target = await findTabById(port, targetId);
   } finally {
-    if (url) await closeTarget(port, targetId);
+    if (opened) await closeTarget(port, targetId);
   }
   if (!target) throw new Error(`Heap snapshot target ${targetId} disappeared before its URL could be recorded.`);
   const ref = resolveHeapRef(snapshotDir);
@@ -267030,6 +267043,7 @@ async function cmdHeapSnapshot(parsed) {
     tag: "heap-snapshot",
     attrs: { heap: ref.id, path: ref.dir, url: target.url, ...completionAttrs(ref.meta), nodes: heap2.nodeCount, edges: heap2.edgeCount, bytes },
     summary: text`Chrome's own .heapsnapshot, taken after Chrome's forced pre-snapshot garbage collection. This is the V8 JavaScript heap of one renderer, not the browser process's memory.`,
+    sections: loading ? [text`the page was still loading when this snapshot was taken: its load event did not fire within 10s.`] : [],
     artifacts: formatArtifactList([{ name: "snapshot.heapsnapshot", note: `${bytes} bytes` }]),
     followUp: fact`Query heap snapshot ${resultReference(ref)} with \`capture heap census ${resultReference(ref)}\`, \`capture heap objects ${resultReference(ref)} --constructor <name>\`, or \`capture heap retainers ${resultReference(ref)} --node <object-id>\`.`
   }, { json: parsed.json });
@@ -267043,6 +267057,7 @@ var init_snapshot2 = __esm({
     init_detect();
     init_targets();
     init_spawn();
+    init_record();
     init_client2();
     init_handle();
     init_lifecycle();
@@ -267801,6 +267816,7 @@ async function cdpMain() {
   }
   validateCliInvocation(parsed);
   const resolved = resolveCliContext(parsed);
+  if (resolved.command !== "__bridge-serve") markBrowsersInUse(resolved.port);
   switch (resolved.command) {
     case "session":
       if (resolved.positional[0] === "collectors") {
@@ -267834,6 +267850,7 @@ async function cdpMain() {
 var init_dispatch = __esm({
   "src/cdp/dispatch.ts"() {
     init_args();
+    init_browser_process();
     init_gate_guard();
     init_session_context();
     init_coordinator();

@@ -269,22 +269,35 @@ export async function serveBrowserIdleStop(token: string): Promise<void> {
   }
 }
 
+/** Ports this process has used, which `markBrowsersInUse` keeps refreshing. */
+const usedPorts = new Set<number>();
+
 /**
- * Refreshes an owned browser's idle clock. Called from the one browser-level
- * CDP connect (`getBrowserClient`), so any capture command that actually uses a
- * browser keeps it alive; a port with no record — the user's own browser — is a
- * cheap no-op with no writes at all.
+ * Refreshes an owned browser's idle clock. A port with no record — the user's
+ * own browser — is a cheap no-op with no writes at all.
  */
 export function touchOwnedBrowser(port: number): void {
+  usedPorts.add(port);
   const record = readOwnedBrowsers().find((candidate) => candidate.port === port);
   if (!record) return;
   writeJsonPrivate(recordPath(record.token), { ...record, lastUsedAt: new Date().toISOString() });
 }
 
-/** Owned browsers by port, for `tab list`'s capture-owned marker. */
+/**
+ * Counts a running command as use of its browser, however it reaches it and
+ * however long it takes: `port` now, then every port it has used once a minute.
+ * Never called by the detached session processes, or a session left open would
+ * keep its browser running forever.
+ */
+export function markBrowsersInUse(port: number | undefined): void {
+  if (port !== undefined) touchOwnedBrowser(port);
+  setInterval(() => usedPorts.forEach(touchOwnedBrowser), IDLE_CHECK_MS).unref();
+}
+
+/** Running owned browsers by port, for `tab list`'s capture-owned marker. */
 export function ownedBrowsersByPort(): Map<number, OwnedBrowser> {
   const byPort = new Map<number, OwnedBrowser>();
-  for (const record of readOwnedBrowsers()) if (record.port !== null) byPort.set(record.port, record);
+  for (const record of readOwnedBrowsers()) if (record.port !== null && processOwnership(record) !== 'gone') byPort.set(record.port, record);
   return byPort;
 }
 
@@ -504,7 +517,10 @@ export async function launchOwnedBrowser(options: LaunchOptions): Promise<OwnedB
     lastUsedAt: now,
   };
   writeJsonPrivate(recordPath(token), record);
-  spawn(process.execPath, [...process.execArgv, process.argv[1]!, '__browser-idle-serve', token], { detached: true, stdio: 'ignore' }).unref();
+  spawn(process.execPath, [...process.execArgv, process.argv[1]!, '__browser-idle-serve', token], {
+    // The launch directory may be deleted while the browser runs, and reading a record needs a working directory that exists.
+    cwd: '/', detached: true, stdio: 'ignore',
+  }).unref();
 
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (;;) {
