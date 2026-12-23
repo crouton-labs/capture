@@ -34,7 +34,8 @@ export async function readReadyStateWithRetry(
     }
     try {
       const result = await client.send('Runtime.evaluate', {
-        expression: 'document.readyState',
+        // Until the server answers, a new tab still holds its initial about:blank, which is already complete.
+        expression: "location.href === 'about:blank' ? 'loading' : document.readyState",
         returnByValue: true,
       }, remaining);
       return (result as { result?: { value?: unknown } } | undefined)?.result?.value;
@@ -47,18 +48,28 @@ export async function readReadyStateWithRetry(
   }
 }
 
+async function waitForLoad(client: CDPClient, url: string, timeout: number): Promise<boolean> {
+  await client.waitReady();
+  // Arm the event before checking readyState: the load event may fire while
+  // the readiness query is in flight.
+  const loadEvent = new Promise<void>((resolve) => client.on('Page.loadEventFired', () => resolve()));
+  await client.send('Page.enable');
+  if (url !== 'about:blank' && (await readReadyStateWithRetry(client, timeout)) !== 'complete') await loadEvent;
+  return true;
+}
+
 export async function navigateAndWait(
   port: number,
   url: string,
   options: { timeout?: number; forceNew?: boolean } = {},
-): Promise<CDPTarget> {
+): Promise<{ tab: CDPTarget; loading: boolean }> {
   const timeout = options.timeout ?? 10000;
 
   // Check if tab already exists (unless forceNew requested)
   if (!options.forceNew) {
     const existing = await findTab(port, url);
     if (existing) {
-      return existing;
+      return { tab: existing, loading: false };
     }
   }
 
@@ -68,43 +79,19 @@ export async function navigateAndWait(
     throw new Error('New tab has no WebSocket debugger URL');
   }
 
-  // Wait for page load. The client owns a page WebSocket, so close it even
-  // when connection, readiness, timeout, or target-refresh work fails.
-  const client = new CDPClient(tab.webSocketDebuggerUrl);
+  // Wait for page load. A page that has not loaded in time is still an open tab,
+  // so the wait ends without an error and the caller gets the tab either way.
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeout);
+  });
+  // The connect limit is longer than the wait, so a slow connect ends the wait too.
+  const client = new CDPClient(tab.webSocketDebuggerUrl, timeout * 2);
+  let loaded: boolean;
   try {
-    await client.waitReady();
-    await client.send('Page.enable');
-
-    let timer: NodeJS.Timeout | undefined;
-    let loadHandler: ((params: unknown) => void) | undefined;
-    let loadTimeoutError: Error | undefined;
-    let resolveLoad!: () => void;
-    const loadPromise = new Promise<void>((resolve) => {
-      resolveLoad = resolve;
-      loadHandler = () => {
-        if (timer) clearTimeout(timer);
-        resolveLoad();
-      };
-      // Arm the event before checking readyState: the load event may fire
-      // while the readiness query is in flight.
-      client.on('Page.loadEventFired', loadHandler);
-      timer = setTimeout(() => {
-        loadTimeoutError = new Error(`Page load timeout: ${url}`);
-        resolveLoad();
-      }, timeout);
-    });
-
-    try {
-      const readyState = await readReadyStateWithRetry(client, timeout);
-      if (readyState !== 'complete') {
-        await loadPromise;
-        if (loadTimeoutError) throw loadTimeoutError;
-      }
-    } finally {
-      if (timer) clearTimeout(timer);
-      if (loadHandler) client.off('Page.loadEventFired', loadHandler);
-    }
+    loaded = await Promise.race([timedOut, waitForLoad(client, url, timeout)]);
   } finally {
+    clearTimeout(timer);
     client.close();
   }
 
@@ -117,5 +104,5 @@ export async function navigateAndWait(
   if (!refreshed) {
     throw new Error(`the browser accepted the new tab ${tab.id} but no longer lists it — it dropped the tab. Open it again.`);
   }
-  return refreshed;
+  return { tab: refreshed, loading: !loaded };
 }

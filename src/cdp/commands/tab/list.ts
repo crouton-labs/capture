@@ -14,7 +14,7 @@ import {
   pickPreferredEndpoint,
 } from '../../detect.js';
 import { listTargets } from '../../targets.js';
-import { ownedBrowsersByPort, sweepOwnedBrowsers } from '../../browser-process.js';
+import { ownedBrowsersByPort } from '../../browser-process.js';
 import { type ParsedArgs } from '../../types.js';
 import {
   data,
@@ -135,10 +135,6 @@ export async function cmdTabList(parsed: ParsedArgs, _args: string[]): Promise<v
     return;
   }
 
-  // The probe agents run constantly is also where abandoned owned browsers
-  // die: sweeping here is what keeps a launch from outliving the agent that
-  // made it, without any daemon in the picture.
-  await sweepOwnedBrowsers();
   const owned = ownedBrowsersByPort();
   const reachable: EndpointTabs[] = [];
   const unreachable: UnreachableEndpoint[] = [];

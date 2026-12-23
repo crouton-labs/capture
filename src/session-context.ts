@@ -127,7 +127,7 @@ function readActivePointer(): ActivePointer {
   }
 }
 
-function sessionMetaPath(sessionDir: string): string {
+export function sessionMetaPath(sessionDir: string): string {
   return path.join(sessionDir, '.session.json');
 }
 

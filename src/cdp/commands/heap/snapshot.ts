@@ -1,9 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type ParsedArgs } from '../../types.js';
+import { type CDPTarget, type ParsedArgs } from '../../types.js';
 import { captureError } from '../../../errors.js';
 import { detectCdpPort } from '../../detect.js';
-import { findTabById, openTab } from '../../targets.js';
+import { closeTarget, findTabById, openTab } from '../../targets.js';
 import { collectorHostSocketPath, startCollectorHost } from '../../bridge/spawn.js';
 import { sendHostRequest } from '../../host/client.js';
 import { scanCollectorHost, type CollectorHostHandle } from '../../host/handle.js';
@@ -70,17 +70,16 @@ export async function cmdHeapSnapshot(parsed: ParsedArgs): Promise<void> {
   }
   const port = selectedPort ?? await detectCdpPort();
   let snapshotDir: string;
-  let targetId: string;
-  if (url) {
-    const tab = await openTab(port, url);
-    targetId = tab.id;
-    const sessionDir = oneshotHeapDir(parsed.artifactDir);
-    snapshotDir = await collect(sessionDir, port, targetId);
-  } else {
-    targetId = active!.targetId!;
-    snapshotDir = await withSessionLifecycle(active!.dir, () => collect(active!.dir, port, targetId));
+  const targetId = url ? (await openTab(port, url)).id : active!.targetId!;
+  let target: CDPTarget | null;
+  try {
+    snapshotDir = url
+      ? await collect(oneshotHeapDir(parsed.artifactDir), port, targetId)
+      : await withSessionLifecycle(active!.dir, () => collect(active!.dir, port, targetId));
+    target = await findTabById(port, targetId);
+  } finally {
+    if (url) await closeTarget(port, targetId);
   }
-  const target = await findTabById(port, targetId);
   if (!target) throw new Error(`Heap snapshot target ${targetId} disappeared before its URL could be recorded.`);
   const ref = resolveHeapRef(snapshotDir);
   const heap = loadHeap(ref);

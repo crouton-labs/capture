@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { type ParsedArgs } from '../../types.js';
 import { detectCdpPort } from '../../detect.js';
-import { openTab } from '../../targets.js';
+import { closeTarget, openTab } from '../../targets.js';
 import { collectorHostSocketPath, startCollectorHost } from '../../bridge/spawn.js';
 import { sendHostRequest, type HostResponse } from '../../host/client.js';
 import { scanCollectorHost, type CollectorHostHandle } from '../../host/handle.js';
@@ -194,10 +194,12 @@ async function handleOneShot(parsed: ParsedArgs): Promise<void> {
   if (!active?.targetId && !url) return commandError(parsed, 'no_session_target', 'perf trace without a URL requires an active session tab.');
   let host: CollectorHostHandle | undefined;
   let started: { id: string; dir: string } | undefined;
+  let ownedTab: { port: number; id: string } | undefined;
   try {
     const port = active?.port ?? parsed.port ?? await detectCdpPort();
     const sessionDir = active?.dir ?? oneShotDir(parsed.artifactDir);
     const targetId = active?.targetId ?? (await openTab(port, 'about:blank')).id;
+    if (!active?.targetId) ownedTab = { port, id: targetId };
     const run = async (): Promise<TraceArtifact> => {
       host = await ensureHost(sessionDir, port, targetId);
       started = await startTrace(host);
@@ -224,6 +226,8 @@ async function handleOneShot(parsed: ParsedArgs): Promise<void> {
       ? `${detail}. Trace ${started.id} remains live at ${started.dir}; finalize it with \`capture perf trace --stop\` (or inspect \`capture session collectors\`).`
       : detail;
     commandError(parsed, 'trace_failed', recovery);
+  } finally {
+    if (ownedTab) await closeTarget(ownedTab.port, ownedTab.id);
   }
 }
 

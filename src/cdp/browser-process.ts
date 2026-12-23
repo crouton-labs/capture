@@ -23,16 +23,12 @@
  *     is never swept, never signalled, and never cleaned up. Attaching to a
  *     browser capture did not start behaves exactly as it always has.
  *
- * Reaping has no daemon behind it. Three paths cover the lifecycle:
+ * Three paths cover the lifecycle:
  *   1. `tab quit` — explicit, immediate.
  *   2. a launch that never reports readiness reaps the child it just spawned
  *      before it throws (the discipline `bridge/spawn.ts` already models).
- *   3. `sweepOwnedBrowsers()`, run at the top of `tab launch`, `tab list`, and
- *      `tab quit` — drops records whose process is gone, and kills owned
- *      browsers that are unusable (endpoint unreachable) or idle past
- *      `IDLE_REAP_MS`. `tab list` is the probe agents already run constantly,
- *      so an abandoned browser is reaped by the next agent through the door
- *      rather than living until reboot.
+ *   3. a detached `__browser-idle-serve` process per launch, which runs
+ *      `sweepOwnedBrowsers()` every minute until its own browser is gone.
  */
 
 import { spawn } from 'node:child_process';
@@ -57,11 +53,12 @@ import {
   type PidBirth,
 } from '../session/artifacts.js';
 
-/** How long an owned browser may sit unused before a sweep reaps it. Documented
+/** How long an owned browser may sit unused before it is stopped. Documented
  * in `capture tab launch -h`; deliberately a constant, not a flag — a knob here
  * would just be one more thing for a caller to get wrong, and an explicit
  * `capture tab quit` is always available for a shorter life. */
 export const IDLE_REAP_MS = 30 * 60 * 1000;
+const IDLE_CHECK_MS = 60_000;
 const READY_TIMEOUT_MS = 15_000;
 const READY_POLL_MS = 50;
 const ENDPOINT_PROBE_MS = 2_000;
@@ -74,7 +71,7 @@ export type BrowserSource = 'CAPTURE_BROWSER' | 'puppeteer-cache' | 'system';
 /** One launched browser, exactly as persisted at `CAPTURE_ROOT/browsers/<token>.json`.
  * `port` is null only in the window between spawn and the readiness report — a
  * record in that state is still a full ownership claim, so a capture process
- * killed mid-launch still leaves the browser reapable by the next sweep. */
+ * killed mid-launch still leaves the browser reapable. */
 export interface OwnedBrowser {
   version: 1;
   token: string;
@@ -92,14 +89,13 @@ export interface OwnedBrowser {
 export interface ReapedBrowser {
   port: number | null;
   pid: number;
-  /** `exited` — the process was already gone; `unreachable` — alive but not
-   * answering CDP, so useless to capture; `idle` — unused past IDLE_REAP_MS;
-   * `requested` — an explicit `tab quit`. */
-  reason: 'exited' | 'unreachable' | 'idle' | 'requested';
+  /** `exited` — the process was already gone; `idle` — unused past
+   * IDLE_REAP_MS; `requested` — an explicit `tab quit`. */
+  reason: 'exited' | 'idle' | 'requested';
 }
 
 /** The registry's pathname only. Deliberately NOT `ensurePrivateDir` — reading
- * the registry (which every sweep does, on every `tab list`) must not create
+ * the registry (which every `tab list` does) must not create
  * anything: a capture root that has never launched a browser stays empty. The
  * private artifact transaction behind `writeJsonPrivate` establishes this
  * directory when the first record is actually written. */
@@ -240,61 +236,37 @@ async function reap(record: OwnedBrowser): Promise<boolean> {
   return true;
 }
 
-/** `up` — answered; `down` — the connection was refused or the answer was an
- * error, so nothing is serving CDP there; `unknown` — no answer within the probe
- * window or the request failed some other way. A browser starved of CPU on a
- * loaded host answers slowly, so `unknown` is never evidence it is unusable. */
-async function probeEndpoint(port: number): Promise<'up' | 'down' | 'unknown'> {
+async function endpointAnswers(port: number): Promise<boolean> {
   try {
     const response = await fetch(`http://${CDP_LOOPBACK_HOST}:${port}/json/version`, {
       signal: AbortSignal.timeout(ENDPOINT_PROBE_MS),
     });
-    return response.ok ? 'up' : 'down';
-  } catch (error) {
-    const code = (error as { cause?: { code?: unknown } }).cause?.code;
-    return code === 'ECONNREFUSED' ? 'down' : 'unknown';
+    return response.ok;
+  } catch {
+    return false;
   }
 }
 
-async function endpointAnswers(port: number): Promise<boolean> {
-  return (await probeEndpoint(port)) === 'up';
-}
-
-/**
- * Reconciles the registry with reality and reaps what no longer earns its
- * memory. Run at the top of every `tab` leaf that touches owned browsers — this
- * is what makes an abandoned browser die on its own instead of outliving the
- * agent that started it.
- */
+/** Drops the records of browsers that have exited, and stops the ones unused
+ * past `IDLE_REAP_MS`. It covers every record, so one left behind by a reboot
+ * or a killed idle process goes at the next launch. */
 export async function sweepOwnedBrowsers(): Promise<ReapedBrowser[]> {
   const reaped: ReapedBrowser[] = [];
   for (const record of readOwnedBrowsers()) {
-    const ownership = processOwnership(record);
-    // An unreadable process identity proves nothing: removing the profile of a
-    // browser that is in fact running would pull its user-data-dir out from
-    // under it. Leave the record for a sweep that can read it.
-    if (ownership === 'unknown') continue;
-    if (ownership === 'gone') {
-      // Crashed, or SIGKILLed by someone else. Nothing to signal — just drop
-      // the claim and the profile it left behind.
-      forgetRecordFile(recordPath(record.token));
-      removeProfile(record.profileDir);
-      reaped.push({ port: record.port, pid: record.pid, reason: 'exited' });
-      continue;
-    }
-    // A record with no port is a launch in flight in another capture process
-    // (the registry is shared by every agent on the host), not a dead browser —
-    // until the launch's own readiness deadline has passed.
-    if (record.port === null && Date.now() - Date.parse(record.startedAt) <= READY_TIMEOUT_MS + ENDPOINT_PROBE_MS) continue;
-    if (record.port === null || (await probeEndpoint(record.port)) === 'down') {
-      if (await reap(record)) reaped.push({ port: record.port, pid: record.pid, reason: 'unreachable' });
-      continue;
-    }
-    if (Date.now() - Date.parse(record.lastUsedAt) > IDLE_REAP_MS) {
-      if (await reap(record)) reaped.push({ port: record.port, pid: record.pid, reason: 'idle' });
-    }
+    const reason = processOwnership(record) === 'gone' ? 'exited' : 'idle';
+    if (reason === 'idle' && Date.now() - Date.parse(record.lastUsedAt) <= IDLE_REAP_MS) continue;
+    if (await reap(record)) reaped.push({ port: record.port, pid: record.pid, reason });
   }
   return reaped;
+}
+
+/** Body of the hidden `__browser-idle-serve <token>` process. */
+export async function serveBrowserIdleStop(token: string): Promise<void> {
+  for (;;) {
+    await sweepOwnedBrowsers();
+    if (!readOwnedBrowsers().some((record) => record.token === token)) return;
+    await sleep(IDLE_CHECK_MS);
+  }
 }
 
 /**
@@ -325,7 +297,8 @@ export async function quitOwnedBrowsers(selector: { port?: number; all?: boolean
   const stopped: ReapedBrowser[] = [];
   const unconfirmed: OwnedBrowser[] = [];
   for (const record of records) {
-    if (await reap(record)) stopped.push({ port: record.port, pid: record.pid, reason: 'requested' });
+    const reason = processOwnership(record) === 'gone' ? 'exited' : 'requested';
+    if (await reap(record)) stopped.push({ port: record.port, pid: record.pid, reason });
     else unconfirmed.push(record);
   }
   return { stopped, unconfirmed };
@@ -531,6 +504,7 @@ export async function launchOwnedBrowser(options: LaunchOptions): Promise<OwnedB
     lastUsedAt: now,
   };
   writeJsonPrivate(recordPath(token), record);
+  spawn(process.execPath, [...process.execArgv, process.argv[1]!, '__browser-idle-serve', token], { detached: true, stdio: 'ignore' }).unref();
 
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (;;) {

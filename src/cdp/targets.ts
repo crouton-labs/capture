@@ -39,7 +39,7 @@ export async function getBrowserClient(
   const client = new CDPClient(browserWsUrl.toString());
   await client.waitReady();
   // Every browser-level connection funnels through here, which makes this the
-  // one place that can tell capture's idle sweep the browser is still in use.
+  // one place that can tell capture's idle stop the browser is still in use.
   // A port capture did not launch has no registry record and this is a no-op.
   touchOwnedBrowser(port);
   return { client, browserWsUrl: browserWsUrl.toString() };

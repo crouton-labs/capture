@@ -98,6 +98,7 @@ test('tab open: emits a <tab-opened> block with port/target attrs, escaped title
     buildTabOpenedResult(
       { id: 'FEED0123456789AB', title: HOSTILE_TITLE, url: 'https://app.test/', type: 'page' },
       9222,
+      false,
     ),
   );
   assert.ok(out.startsWith('<tab-opened '), out);
@@ -123,7 +124,7 @@ test('tab close: emits a <tab-closed> block with the exact target identity and e
 });
 
 test('tab launch: follows up with the exact session-start command for its browser endpoint', () => {
-  const out = renderResult(buildBrowserLaunchedResult({ port: 9444, pid: 123, executablePath: '/Applications/Chrome', source: 'system', headless: true }, 0));
+  const out = renderResult(buildBrowserLaunchedResult({ port: 9444, pid: 123, executablePath: '/Applications/Chrome', source: 'system', headless: true }));
   assert.ok(out.includes('follow_up: capture session start --port 9444'), out);
 });
 

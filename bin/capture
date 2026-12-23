@@ -5607,6 +5607,20 @@ var init_artifacts = __esm({
 });
 
 // src/cdp/browser-process.ts
+var browser_process_exports = {};
+__export(browser_process_exports, {
+  IDLE_REAP_MS: () => IDLE_REAP_MS,
+  assertPortUnbound: () => assertPortUnbound,
+  launchOwnedBrowser: () => launchOwnedBrowser,
+  ownedBrowsersByPort: () => ownedBrowsersByPort,
+  parseOwnedBrowser: () => parseOwnedBrowser,
+  quitOwnedBrowsers: () => quitOwnedBrowsers,
+  readOwnedBrowsers: () => readOwnedBrowsers,
+  resolveBrowserExecutable: () => resolveBrowserExecutable,
+  serveBrowserIdleStop: () => serveBrowserIdleStop,
+  sweepOwnedBrowsers: () => sweepOwnedBrowsers,
+  touchOwnedBrowser: () => touchOwnedBrowser
+});
 function browsersDir() {
   return path2.join(CAPTURE_ROOT, "browsers");
 }
@@ -5692,41 +5706,31 @@ async function reap(record5) {
   removeProfile(record5.profileDir);
   return true;
 }
-async function probeEndpoint(port) {
+async function endpointAnswers(port) {
   try {
     const response = await fetch(`http://${CDP_LOOPBACK_HOST}:${port}/json/version`, {
       signal: AbortSignal.timeout(ENDPOINT_PROBE_MS)
     });
-    return response.ok ? "up" : "down";
-  } catch (error4) {
-    const code = error4.cause?.code;
-    return code === "ECONNREFUSED" ? "down" : "unknown";
+    return response.ok;
+  } catch {
+    return false;
   }
-}
-async function endpointAnswers(port) {
-  return await probeEndpoint(port) === "up";
 }
 async function sweepOwnedBrowsers() {
   const reaped = [];
   for (const record5 of readOwnedBrowsers()) {
-    const ownership2 = processOwnership(record5);
-    if (ownership2 === "unknown") continue;
-    if (ownership2 === "gone") {
-      forgetRecordFile(recordPath(record5.token));
-      removeProfile(record5.profileDir);
-      reaped.push({ port: record5.port, pid: record5.pid, reason: "exited" });
-      continue;
-    }
-    if (record5.port === null && Date.now() - Date.parse(record5.startedAt) <= READY_TIMEOUT_MS + ENDPOINT_PROBE_MS) continue;
-    if (record5.port === null || await probeEndpoint(record5.port) === "down") {
-      if (await reap(record5)) reaped.push({ port: record5.port, pid: record5.pid, reason: "unreachable" });
-      continue;
-    }
-    if (Date.now() - Date.parse(record5.lastUsedAt) > IDLE_REAP_MS) {
-      if (await reap(record5)) reaped.push({ port: record5.port, pid: record5.pid, reason: "idle" });
-    }
+    const reason = processOwnership(record5) === "gone" ? "exited" : "idle";
+    if (reason === "idle" && Date.now() - Date.parse(record5.lastUsedAt) <= IDLE_REAP_MS) continue;
+    if (await reap(record5)) reaped.push({ port: record5.port, pid: record5.pid, reason });
   }
   return reaped;
+}
+async function serveBrowserIdleStop(token2) {
+  for (; ; ) {
+    await sweepOwnedBrowsers();
+    if (!readOwnedBrowsers().some((record5) => record5.token === token2)) return;
+    await sleep(IDLE_CHECK_MS);
+  }
 }
 function touchOwnedBrowser(port) {
   const record5 = readOwnedBrowsers().find((candidate) => candidate.port === port);
@@ -5743,7 +5747,8 @@ async function quitOwnedBrowsers(selector) {
   const stopped = [];
   const unconfirmed = [];
   for (const record5 of records) {
-    if (await reap(record5)) stopped.push({ port: record5.port, pid: record5.pid, reason: "requested" });
+    const reason = processOwnership(record5) === "gone" ? "exited" : "requested";
+    if (await reap(record5)) stopped.push({ port: record5.port, pid: record5.pid, reason });
     else unconfirmed.push(record5);
   }
   return { stopped, unconfirmed };
@@ -5860,6 +5865,7 @@ async function launchOwnedBrowser(options) {
     lastUsedAt: now
   };
   writeJsonPrivate(recordPath(token2), record5);
+  (0, import_node_child_process2.spawn)(process.execPath, [...process.execArgv, process.argv[1], "__browser-idle-serve", token2], { detached: true, stdio: "ignore" }).unref();
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (; ; ) {
     const port = options.port ?? devToolsPort(profileDir);
@@ -5879,7 +5885,7 @@ async function launchOwnedBrowser(options) {
     await sleep(READY_POLL_MS);
   }
 }
-var import_node_child_process2, crypto2, fs2, os2, path2, IDLE_REAP_MS, READY_TIMEOUT_MS, READY_POLL_MS, ENDPOINT_PROBE_MS, TERM_GRACE_MS, KILL_GRACE_MS, RECORD_TOKEN, SOURCES, ISO, PUPPETEER_RELATIVE, SYSTEM_PATHS;
+var import_node_child_process2, crypto2, fs2, os2, path2, IDLE_REAP_MS, IDLE_CHECK_MS, READY_TIMEOUT_MS, READY_POLL_MS, ENDPOINT_PROBE_MS, TERM_GRACE_MS, KILL_GRACE_MS, RECORD_TOKEN, SOURCES, ISO, PUPPETEER_RELATIVE, SYSTEM_PATHS;
 var init_browser_process = __esm({
   "src/cdp/browser-process.ts"() {
     import_node_child_process2 = require("node:child_process");
@@ -5892,6 +5898,7 @@ var init_browser_process = __esm({
     init_loopback();
     init_artifacts();
     IDLE_REAP_MS = 30 * 60 * 1e3;
+    IDLE_CHECK_MS = 6e4;
     READY_TIMEOUT_MS = 15e3;
     READY_POLL_MS = 50;
     ENDPOINT_PROBE_MS = 2e3;
@@ -8617,12 +8624,11 @@ var init_held_client = __esm({
 });
 
 // src/cdp/scope-lock.ts
-async function withScopeSerialization(client, scope, command, fn, overrides) {
-  const d = overrides ?? deps;
-  if (!d.isMotionHeldClient(client)) {
+async function withScopeSerialization(client, scope, command, fn) {
+  if (!deps.isMotionHeldClient(client)) {
     return fn();
   }
-  const session = d.getActiveSession();
+  const session = deps.getActiveSession();
   if (!session) {
     throw captureError(
       "internal",
@@ -9028,7 +9034,8 @@ async function readReadyStateWithRetry(client, timeout) {
     }
     try {
       const result = await client.send("Runtime.evaluate", {
-        expression: "document.readyState",
+        // Until the server answers, a new tab still holds its initial about:blank, which is already complete.
+        expression: "location.href === 'about:blank' ? 'loading' : document.readyState",
         returnByValue: true
       }, remaining);
       return result?.result?.value;
@@ -9040,49 +9047,35 @@ async function readReadyStateWithRetry(client, timeout) {
     }
   }
 }
+async function waitForLoad(client, url, timeout) {
+  await client.waitReady();
+  const loadEvent = new Promise((resolve12) => client.on("Page.loadEventFired", () => resolve12()));
+  await client.send("Page.enable");
+  if (url !== "about:blank" && await readReadyStateWithRetry(client, timeout) !== "complete") await loadEvent;
+  return true;
+}
 async function navigateAndWait(port, url, options = {}) {
   const timeout = options.timeout ?? 1e4;
   if (!options.forceNew) {
     const existing = await findTab(port, url);
     if (existing) {
-      return existing;
+      return { tab: existing, loading: false };
     }
   }
   const tab = await openTab(port, url);
   if (!tab.webSocketDebuggerUrl) {
     throw new Error("New tab has no WebSocket debugger URL");
   }
-  const client = new CDPClient(tab.webSocketDebuggerUrl);
+  let timer;
+  const timedOut = new Promise((resolve12) => {
+    timer = setTimeout(() => resolve12(false), timeout);
+  });
+  const client = new CDPClient(tab.webSocketDebuggerUrl, timeout * 2);
+  let loaded;
   try {
-    await client.waitReady();
-    await client.send("Page.enable");
-    let timer;
-    let loadHandler;
-    let loadTimeoutError;
-    let resolveLoad;
-    const loadPromise = new Promise((resolve12) => {
-      resolveLoad = resolve12;
-      loadHandler = () => {
-        if (timer) clearTimeout(timer);
-        resolveLoad();
-      };
-      client.on("Page.loadEventFired", loadHandler);
-      timer = setTimeout(() => {
-        loadTimeoutError = new Error(`Page load timeout: ${url}`);
-        resolveLoad();
-      }, timeout);
-    });
-    try {
-      const readyState = await readReadyStateWithRetry(client, timeout);
-      if (readyState !== "complete") {
-        await loadPromise;
-        if (loadTimeoutError) throw loadTimeoutError;
-      }
-    } finally {
-      if (timer) clearTimeout(timer);
-      if (loadHandler) client.off("Page.loadEventFired", loadHandler);
-    }
+    loaded = await Promise.race([timedOut, waitForLoad(client, url, timeout)]);
   } finally {
+    clearTimeout(timer);
     client.close();
   }
   const targets = await listTargets(port);
@@ -9090,7 +9083,7 @@ async function navigateAndWait(port, url, options = {}) {
   if (!refreshed) {
     throw new Error(`the browser accepted the new tab ${tab.id} but no longer lists it \u2014 it dropped the tab. Open it again.`);
   }
-  return refreshed;
+  return { tab: refreshed, loading: !loaded };
 }
 var init_record = __esm({
   "src/cdp/record.ts"() {
@@ -17047,6 +17040,9 @@ async function applyActiveSessionNetworkConditions(client, session, targetId) {
     uploadThroughput: offline ? 0 : -1
   });
 }
+async function emulateFocus(client, tab) {
+  if (tab.type === "page") await client.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+}
 function setupDeadlineMs(parsed) {
   return parsed.timeoutMs ?? DEFAULT_SETUP_DEADLINE_MS;
 }
@@ -17107,6 +17103,8 @@ async function connectForCommand(parsed) {
   if (activeSession2 && shouldRouteToRecorder(activeSession2, parsed)) {
     const routed = connectToActiveRecorder(activeSession2, parsed);
     await applyActiveSessionNetworkConditions(routed.client, activeSession2, routed.tab.id);
+    await withinDeadline(setupDeadlineMs(parsed), "Emulating focus on the tab", emulateFocus(routed.client, routed.tab));
+    if (activeSession2.port) touchOwnedBrowser(activeSession2.port);
     return routed;
   }
   let resolved;
@@ -17154,6 +17152,7 @@ async function connectForCommand(parsed) {
   try {
     await client.waitReady();
     await withinDeadline(setupDeadlineMs(parsed), "Restoring the session network state", applyActiveSessionNetworkConditions(client, seams.getActiveSession(), tab.id));
+    await withinDeadline(setupDeadlineMs(parsed), "Emulating focus on the tab", emulateFocus(client, tab));
     return { client, tab };
   } catch (err) {
     client.close();
@@ -17270,6 +17269,7 @@ var init_connection = __esm({
     fs14 = __toESM(require("fs"));
     import_node_perf_hooks2 = require("node:perf_hooks");
     init_client();
+    init_browser_process();
     init_detect();
     init_targets();
     init_console_recorder();
@@ -22166,10 +22166,10 @@ var require_typescript = __commonJS({
       function and(f, g) {
         return (arg) => f(arg) && g(arg);
       }
-      function or(...fs42) {
+      function or(...fs43) {
         return (...args) => {
           let lastResult;
-          for (const f of fs42) {
+          for (const f of fs43) {
             lastResult = f(...args);
             if (lastResult) {
               return lastResult;
@@ -23744,7 +23744,7 @@ ${lanes.join("\n")}
       var tracing;
       var tracingEnabled;
       ((tracingEnabled2) => {
-        let fs42;
+        let fs43;
         let traceCount = 0;
         let traceFd = 0;
         let mode;
@@ -23753,9 +23753,9 @@ ${lanes.join("\n")}
         const legend = [];
         function startTracing2(tracingMode, traceDir, configFilePath) {
           Debug.assert(!tracing, "Tracing already started");
-          if (fs42 === void 0) {
+          if (fs43 === void 0) {
             try {
-              fs42 = require("fs");
+              fs43 = require("fs");
             } catch (e) {
               throw new Error(`tracing requires having fs
 (original error: ${e.message || e})`);
@@ -23766,8 +23766,8 @@ ${lanes.join("\n")}
           if (legendPath === void 0) {
             legendPath = combinePaths(traceDir, "legend.json");
           }
-          if (!fs42.existsSync(traceDir)) {
-            fs42.mkdirSync(traceDir, { recursive: true });
+          if (!fs43.existsSync(traceDir)) {
+            fs43.mkdirSync(traceDir, { recursive: true });
           }
           const countPart = mode === "build" ? `.${process.pid}-${++traceCount}` : mode === "server" ? `.${process.pid}` : ``;
           const tracePath = combinePaths(traceDir, `trace${countPart}.json`);
@@ -23777,10 +23777,10 @@ ${lanes.join("\n")}
             tracePath,
             typesPath
           });
-          traceFd = fs42.openSync(tracePath, "w");
+          traceFd = fs43.openSync(tracePath, "w");
           tracing = tracingEnabled2;
           const meta = { cat: "__metadata", ph: "M", ts: 1e3 * timestamp(), pid: 1, tid: 1 };
-          fs42.writeSync(
+          fs43.writeSync(
             traceFd,
             "[\n" + [{ name: "process_name", args: { name: "tsc" }, ...meta }, { name: "thread_name", args: { name: "Main" }, ...meta }, { name: "TracingStartedInBrowser", ...meta, cat: "disabled-by-default-devtools.timeline" }].map((v) => JSON.stringify(v)).join(",\n")
           );
@@ -23789,10 +23789,10 @@ ${lanes.join("\n")}
         function stopTracing() {
           Debug.assert(tracing, "Tracing is not in progress");
           Debug.assert(!!typeCatalog.length === (mode !== "server"));
-          fs42.writeSync(traceFd, `
+          fs43.writeSync(traceFd, `
 ]
 `);
-          fs42.closeSync(traceFd);
+          fs43.closeSync(traceFd);
           tracing = void 0;
           if (typeCatalog.length) {
             dumpTypes(typeCatalog);
@@ -23864,11 +23864,11 @@ ${lanes.join("\n")}
         function writeEvent(eventType, phase, name, args, extras, time = 1e3 * timestamp()) {
           if (mode === "server" && phase === "checkTypes") return;
           mark("beginTracing");
-          fs42.writeSync(traceFd, `,
+          fs43.writeSync(traceFd, `,
 {"pid":1,"tid":1,"ph":"${eventType}","cat":"${phase}","ts":${time},"name":"${name}"`);
-          if (extras) fs42.writeSync(traceFd, `,${extras}`);
-          if (args) fs42.writeSync(traceFd, `,"args":${JSON.stringify(args)}`);
-          fs42.writeSync(traceFd, `}`);
+          if (extras) fs43.writeSync(traceFd, `,${extras}`);
+          if (args) fs43.writeSync(traceFd, `,"args":${JSON.stringify(args)}`);
+          fs43.writeSync(traceFd, `}`);
           mark("endTracing");
           measure("Tracing", "beginTracing", "endTracing");
         }
@@ -23890,9 +23890,9 @@ ${lanes.join("\n")}
           var _a3, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s;
           mark("beginDumpTypes");
           const typesPath = legend[legend.length - 1].typesPath;
-          const typesFd = fs42.openSync(typesPath, "w");
+          const typesFd = fs43.openSync(typesPath, "w");
           const recursionIdentityMap = /* @__PURE__ */ new Map();
-          fs42.writeSync(typesFd, "[");
+          fs43.writeSync(typesFd, "[");
           const numTypes = types.length;
           for (let i = 0; i < numTypes; i++) {
             const type = types[i];
@@ -23988,13 +23988,13 @@ ${lanes.join("\n")}
               flags: Debug.formatTypeFlags(type.flags).split("|"),
               display
             };
-            fs42.writeSync(typesFd, JSON.stringify(descriptor));
+            fs43.writeSync(typesFd, JSON.stringify(descriptor));
             if (i < numTypes - 1) {
-              fs42.writeSync(typesFd, ",\n");
+              fs43.writeSync(typesFd, ",\n");
             }
           }
-          fs42.writeSync(typesFd, "]\n");
-          fs42.closeSync(typesFd);
+          fs43.writeSync(typesFd, "]\n");
+          fs43.closeSync(typesFd);
           mark("endDumpTypes");
           measure("Dump types", "beginDumpTypes", "endDumpTypes");
         }
@@ -24002,7 +24002,7 @@ ${lanes.join("\n")}
           if (!legendPath) {
             return;
           }
-          fs42.writeFileSync(legendPath, JSON.stringify(legend));
+          fs43.writeFileSync(legendPath, JSON.stringify(legend));
         }
         tracingEnabled2.dumpLegend = dumpLegend;
       })(tracingEnabled || (tracingEnabled = {}));
@@ -42592,14 +42592,14 @@ ${lanes.join("\n")}
         return { value, isSyntacticallyString, resolvedOtherFiles, hasExternalReferences };
       }
       function createEvaluator({ evaluateElementAccessExpression, evaluateEntityNameExpression }) {
-        function evaluate3(expr, location) {
+        function evaluate4(expr, location) {
           let isSyntacticallyString = false;
           let resolvedOtherFiles = false;
           let hasExternalReferences = false;
           expr = skipParentheses(expr);
           switch (expr.kind) {
             case 225:
-              const result = evaluate3(expr.operand, location);
+              const result = evaluate4(expr.operand, location);
               resolvedOtherFiles = result.resolvedOtherFiles;
               hasExternalReferences = result.hasExternalReferences;
               if (typeof result.value === "number") {
@@ -42614,8 +42614,8 @@ ${lanes.join("\n")}
               }
               break;
             case 227: {
-              const left = evaluate3(expr.left, location);
-              const right = evaluate3(expr.right, location);
+              const left = evaluate4(expr.left, location);
+              const right = evaluate4(expr.right, location);
               isSyntacticallyString = (left.isSyntacticallyString || right.isSyntacticallyString) && expr.operatorToken.kind === 40;
               resolvedOtherFiles = left.resolvedOtherFiles || right.resolvedOtherFiles;
               hasExternalReferences = left.hasExternalReferences || right.hasExternalReferences;
@@ -42690,7 +42690,7 @@ ${lanes.join("\n")}
           let resolvedOtherFiles = false;
           let hasExternalReferences = false;
           for (const span of expr.templateSpans) {
-            const spanResult = evaluate3(span.expression, location);
+            const spanResult = evaluate4(span.expression, location);
             if (spanResult.value === void 0) {
               return evaluatorResult(
                 /*value*/
@@ -42712,7 +42712,7 @@ ${lanes.join("\n")}
             hasExternalReferences
           );
         }
-        return evaluate3;
+        return evaluate4;
       }
       function isConstAssertion(location) {
         return isAssertionExpression(location) && isConstTypeReference(location.type) || isJSDocTypeTag(location) && isConstTypeReference(location.typeExpression);
@@ -73253,7 +73253,7 @@ ${lanes.join("\n")}
         var emitResolver = createResolver();
         var nodeBuilder = createNodeBuilder();
         var syntacticNodeBuilder = createSyntacticTypeNodeBuilder(compilerOptions, nodeBuilder.syntacticBuilderResolver);
-        var evaluate3 = createEvaluator({
+        var evaluate4 = createEvaluator({
           evaluateElementAccessExpression,
           evaluateEntityNameExpression
         });
@@ -109153,7 +109153,7 @@ ${lanes.join("\n")}
                     case 72:
                     case 50:
                     case 73:
-                      const rhsEval = evaluate3(right);
+                      const rhsEval = evaluate4(right);
                       if (typeof rhsEval.value === "number" && Math.abs(rhsEval.value) >= 32) {
                         errorOrSuggestion(
                           isEnumMember(walkUpParenthesizedExpressions(right.parent.parent)),
@@ -109656,7 +109656,7 @@ ${lanes.join("\n")}
             texts.push(span.literal.text);
             types.push(isTypeAssignableTo(type, templateConstraintType) ? type : stringType);
           }
-          const evaluated = node.parent.kind !== 216 && evaluate3(node).value;
+          const evaluated = node.parent.kind !== 216 && evaluate4(node).value;
           if (evaluated) {
             return getFreshTypeOfLiteralType(getStringLiteralType(evaluated));
           }
@@ -115049,7 +115049,7 @@ ${lanes.join("\n")}
         function computeConstantEnumMemberValue(member) {
           const isConstEnum = isEnumConst(member.parent);
           const initializer = member.initializer;
-          const result = evaluate3(initializer, member);
+          const result = evaluate4(initializer, member);
           if (result.value !== void 0) {
             if (isConstEnum && typeof result.value === "number" && !isFinite(result.value)) {
               error22(
@@ -115104,7 +115104,7 @@ ${lanes.join("\n")}
           if (isConstantVariable(symbol)) {
             const declaration = symbol.valueDeclaration;
             if (declaration && isVariableDeclaration(declaration) && !declaration.type && declaration.initializer && (!location || declaration !== location && isBlockScopedNameDeclaredBeforeUse(declaration, location))) {
-              const result = evaluate3(declaration.initializer, declaration);
+              const result = evaluate4(declaration.initializer, declaration);
               if (location && getSourceFileOfNode(location) !== getSourceFileOfNode(declaration)) {
                 return evaluatorResult(
                   result.value,
@@ -229498,64 +229498,22 @@ function describePageException(details) {
 function isRequestTimeout(error4) {
   return error4 instanceof Error && /CDP request timeout \(\d+ms\): Runtime\.evaluate|collector-host CDP call "Runtime\.evaluate" failed: CDP request timeout/.test(error4.message);
 }
-async function focusScopedEvaluate(client, expression, evaluationTimeoutMs) {
-  let ownsFocusOverride = false;
-  let primaryFailed = false;
-  let primaryError;
+async function evaluate(client, expression, evaluationTimeoutMs) {
   try {
-    ownsFocusOverride = true;
-    await client.send("Emulation.setFocusEmulationEnabled", { enabled: true }, evaluationTimeoutMs);
-    try {
-      return await client.send("Runtime.evaluate", {
-        expression,
-        awaitPromise: true,
-        returnByValue: true
-      }, evaluationTimeoutMs);
-    } catch (error4) {
-      if (!isRequestTimeout(error4)) throw error4;
-      try {
-        await client.send("Runtime.terminateExecution", {}, TERMINATE_TIMEOUT_MS);
-        throw new ExecDeadlineError("completed", evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution completed.`);
-      } catch (terminationError) {
-        if (terminationError instanceof ExecDeadlineError) throw terminationError;
-        throw new ExecDeadlineError("blocked", evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution did not complete within ${TERMINATE_TIMEOUT_MS}ms, so the renderer remains blocked until this target navigates or closes.`);
-      }
-    }
+    return await client.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true
+    }, evaluationTimeoutMs);
   } catch (error4) {
-    primaryFailed = true;
-    primaryError = error4;
-    throw error4;
-  } finally {
-    if (ownsFocusOverride) {
-      try {
-        await client.send("Emulation.setFocusEmulationEnabled", { enabled: false }, evaluationTimeoutMs);
-      } catch (error4) {
-        const cleanupError = captureError(
-          "cleanup",
-          "focus_cleanup_failed",
-          "Emulation.setFocusEmulationEnabled(false) failed after page exec \u2014 the tab may retain a focus-emulation override.",
-          error4
-        );
-        if (primaryFailed) {
-          throw new AggregateError(
-            [primaryError, cleanupError],
-            "page exec failed and focus-emulation cleanup also failed.",
-            { cause: primaryError }
-          );
-        }
-        throw cleanupError;
-      }
+    if (!isRequestTimeout(error4)) throw error4;
+    try {
+      await client.send("Runtime.terminateExecution", {}, TERMINATE_TIMEOUT_MS);
+    } catch {
+      throw new ExecDeadlineError("blocked", evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution did not complete within ${TERMINATE_TIMEOUT_MS}ms, so the renderer remains blocked until this target navigates or closes.`);
     }
+    throw new ExecDeadlineError("completed", evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution completed.`);
   }
-}
-async function evaluateWithFocusEmulation(client, expression, evaluationTimeoutMs) {
-  return withScopeSerialization(
-    client,
-    "focus",
-    "page exec",
-    () => focusScopedEvaluate(client, expression, evaluationTimeoutMs),
-    { isMotionHeldClient: deps3.isMotionHeldClient, getActiveSession: deps3.getActiveSession }
-  );
 }
 async function cmdPageExec(parsed, _args) {
   if (parsed.help) {
@@ -229611,7 +229569,7 @@ async function cmdPageExec(parsed, _args) {
     const outcome = await deps3.withPageAction(
       { ...parsed, command: "exec" },
       { settleMs: settle },
-      (client) => evaluateWithFocusEmulation(client, expression, evaluationTimeoutMs)
+      (client) => evaluate(client, expression, evaluationTimeoutMs)
     );
     evalResult = outcome.result;
     settleFacts = outcome.settle;
@@ -229624,14 +229582,6 @@ async function cmdPageExec(parsed, _args) {
       );
     }
     if (err instanceof CaptureError) throw err;
-    if (err instanceof AggregateError && err.errors.length === 2) {
-      const message = (value) => value instanceof Error ? value.message : String(value);
-      return emitExecError(
-        parsed,
-        "exec_failed",
-        fact`execution failed (${message(err.errors[0])}) and focus-emulation cleanup also failed (${message(err.errors[1])})`
-      );
-    }
     return emitExecError(
       parsed,
       "exec_failed",
@@ -229681,8 +229631,6 @@ var init_exec = __esm({
     init_session_context();
     init_commands();
     init_artifacts();
-    init_scope_lock();
-    init_held_client();
     init_bundle();
     init_render();
     GENEROUS_RESULT_CAP = 4e3;
@@ -229705,7 +229653,7 @@ effects:
   runs the code in the page with full DOM/JS access \u2014 whatever the code mutates, it mutates; emulates focus on the tab for the duration of the call (disabled again before the command returns); writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded
 boundary:
   the code sees the tab's actual current viewport (window.innerWidth/innerHeight). A --viewport on page shot or measure snap is a transient override cleared when that command returns, so geometry read here does not reflect it; exec takes no viewport flag.`;
-    deps3 = { withPageAction, getActiveSession, createOneshotSession, isMotionHeldClient };
+    deps3 = { withPageAction, getActiveSession, createOneshotSession };
     ExecDeadlineError = class extends Error {
       constructor(cancellation, timeoutMs, detail) {
         super(detail || (cancellation === "completed" ? `Evaluation exceeded ${timeoutMs}ms and Runtime.terminateExecution completed.` : `Evaluation exceeded ${timeoutMs}ms and Runtime.terminateExecution did not complete.`));
@@ -230710,14 +230658,13 @@ use when driving or inspecting the current live tab
 });
 
 // src/cdp/commands/tab/launch.ts
-function buildBrowserLaunchedResult(browser, swept) {
+function buildBrowserLaunchedResult(browser) {
   const sections = [
     lineList([
       line(text`executable `, data(browser.executablePath, 300), text` (`, data(browser.source), text`)`),
       line(text`mode `, data(browser.headless ? "headless" : "headed"))
     ])
   ];
-  if (swept > 0) sections.push(fact`swept ${swept} previously-launched browser(s) that had exited, refused CDP connections, or gone idle.`);
   return {
     tag: "browser-launched",
     attrs: { port: browser.port, pid: browser.pid, headless: browser.headless },
@@ -230735,8 +230682,6 @@ async function cmdTabLaunch(parsed, _args) {
     console.log(USAGE10);
     return;
   }
-  if (parsed.port !== void 0) assertPortUnbound(parsed.port);
-  const swept = await sweepOwnedBrowsers();
   const browser = await launchOwnedBrowser({
     url: parsed.url,
     port: parsed.port,
@@ -230746,8 +230691,7 @@ async function cmdTabLaunch(parsed, _args) {
     buildBrowserLaunchedResult(
       // A launched browser always reports a port — `launchOwnedBrowser` only
       // returns once its endpoint answered on one.
-      { ...browser, port: browser.port },
-      swept.length
+      { ...browser, port: browser.port }
     ),
     { json: parsed.json }
   );
@@ -230764,7 +230708,7 @@ input:
   --port <port>   pin the debugging port (default: a free port chosen by the kernel)
   --headed        run with a visible window instead of headless
 
-output: <browser-launched port=\u2026 pid=\u2026> \u2014 the port to pass as --port (or CDP_PORT), the pid capture owns, and the executable that answered with its provenance (CAPTURE_BROWSER, puppeteer-cache, or system).
+output: <browser-launched port=\u2026 pid=\u2026> \u2014 the port to pass as --port, the pid capture owns, and the executable that answered with its provenance (CAPTURE_BROWSER, puppeteer-cache, or system).
 effects: spawns a detached browser with a private profile under CAPTURE_ROOT, and registers it as capture-owned. Capture stops it on \`capture tab quit\`, or on the first later capture invocation once it has been unused for ${IDLE_REAP_MS / 6e4} minutes; a browser capture did not start is never signalled. Also sweeps previously-launched browsers that have exited, refused CDP connections, or gone idle.`;
   }
 });
@@ -230809,10 +230753,8 @@ async function cmdTabQuit(parsed, _args) {
     throw invalidInput(`Invalid port: ${token2}.`);
   }
   const port = token2 === void 0 ? void 0 : Number(token2);
-  const swept = await sweepOwnedBrowsers();
   const { stopped, unconfirmed } = await quitOwnedBrowsers({ port, all: parsed.all });
-  const matchedSweep = swept.filter((browser) => parsed.all || browser.port === port);
-  emitResult(buildBrowserQuitResult([...stopped, ...matchedSweep], unconfirmed, parsed.all ? "--all" : String(port)), {
+  emitResult(buildBrowserQuitResult(stopped, unconfirmed, parsed.all ? "--all" : String(port)), {
     json: parsed.json
   });
   if (unconfirmed.length > 0) process.exitCode = 1;
@@ -230893,7 +230835,6 @@ async function cmdTabList(parsed, _args) {
     console.log(USAGE12);
     return;
   }
-  await sweepOwnedBrowsers();
   const owned = ownedBrowsersByPort();
   const reachable = [];
   const unreachable = [];
@@ -230954,7 +230895,7 @@ effects: probes local CDP endpoints over HTTP/WebSocket; no page-observable writ
 });
 
 // src/cdp/commands/tab/open.ts
-function buildTabOpenedResult(tab, port) {
+function buildTabOpenedResult(tab, port, loading) {
   return {
     tag: "tab-opened",
     attrs: { port, target: tab.id },
@@ -230966,6 +230907,7 @@ function buildTabOpenedResult(tab, port) {
       text`"  `,
       data(tab.url, 300)
     ),
+    sections: loading ? [text`the page is still loading: its load event did not fire within 10s.`] : [],
     followUp: line(
       text`capture page shot --port `,
       data(port),
@@ -230997,13 +230939,13 @@ async function cmdTabOpen(parsed, _args) {
       "received: no --port, and no CDP endpoint was discovered on localhost; expected: a running CDP-enabled browser (or an explicit --port <port>). capture tab list probes every localhost CDP endpoint."
     );
   }
-  let tab;
+  let opened;
   try {
-    tab = await navigateAndWait(port, url, { forceNew: parsed.new });
+    opened = await navigateAndWait(port, url, { forceNew: parsed.new });
   } catch (err) {
     throw captureError("world", "open_failed", `received: \`${url}\`; opening it on port ${port} failed: ${errorMessage2(err)}`, err);
   }
-  emitResult(buildTabOpenedResult(tab, port), { json: parsed.json });
+  emitResult(buildTabOpenedResult(opened.tab, port, opened.loading), { json: parsed.json });
 }
 var USAGE13;
 var init_open = __esm({
@@ -232617,8 +232559,8 @@ async function runCollectorHost(options) {
   const nonce = crypto10.randomBytes(32).toString("hex");
   const client = new CDPClient(target.tab.webSocketDebuggerUrl);
   await client.waitReady();
-  const session = readSessionState(options.sessionDir);
-  if (session.targetId !== options.targetId) throw new Error("collector host target does not match session state");
+  const session = fs23.existsSync(sessionMetaPath(options.sessionDir)) ? readSessionState(options.sessionDir) : null;
+  if (session && session.targetId !== options.targetId) throw new Error("collector host target does not match session state");
   await applyActiveSessionNetworkConditions(client, session, options.targetId);
   let server2;
   const handlePath = path27.join(options.sessionDir, ".collector-host.json");
@@ -232730,10 +232672,11 @@ async function runCollectorHost(options) {
     cleanup();
   }, client, () => closingDeliberately);
 }
-var crypto10, path27;
+var crypto10, fs23, path27;
 var init_server2 = __esm({
   "src/cdp/host/server.ts"() {
     crypto10 = __toESM(require("node:crypto"));
+    fs23 = __toESM(require("node:fs"));
     path27 = __toESM(require("node:path"));
     init_client();
     init_targets();
@@ -232799,7 +232742,7 @@ async function pollForSettle(opts) {
     await sleep4(Math.min(pollIntervalMs, remainingMs));
   }
 }
-async function evaluate(client, expression) {
+async function evaluate2(client, expression) {
   const response = await client.send("Runtime.evaluate", { expression, returnByValue: true });
   return response.result?.value;
 }
@@ -232994,7 +232937,7 @@ async function collectAnimationEvidence(client) {
   let available = true;
   let unavailableReason;
   try {
-    const value = await evaluate(client, ANIMATION_INVENTORY_SCRIPT);
+    const value = await evaluate2(client, ANIMATION_INVENTORY_SCRIPT);
     if (value && value.ok === true && Array.isArray(value.animations)) {
       records = value.animations;
     } else {
@@ -236288,7 +236231,7 @@ function buildRestoreScript(hadOriginalFocus, scrollX, scrollY) {
   return { focusRestored: focusRestored, markersRemoved: markersRemoved, scrollRestored: scrollRestored };
 })();`;
 }
-async function evaluate2(client, expression) {
+async function evaluate3(client, expression) {
   const response = await client.send("Runtime.evaluate", { expression, returnByValue: true });
   return response.result?.value;
 }
@@ -236386,7 +236329,7 @@ async function walk(client, reverse, candidatesById, originScroll) {
   let truncated = true;
   for (let step = 1; step <= MAX_STEPS_HARD_CAP; step++) {
     await dispatchTab(client, reverse);
-    const raw = await evaluate2(client, FOCUS_SAMPLE_SCRIPT);
+    const raw = await evaluate3(client, FOCUS_SAMPLE_SCRIPT);
     if (raw === void 0) {
       throw new Error("focus sample evaluate returned no value");
     }
@@ -236617,7 +236560,7 @@ var init_focus = __esm({
       let originCaptured = false;
       let mutationStarted = false;
       try {
-        const originRaw = await evaluate2(client, FOCUS_ORIGIN_SCRIPT);
+        const originRaw = await evaluate3(client, FOCUS_ORIGIN_SCRIPT);
         if (originRaw === void 0) {
           throw new Error("focus origin evaluate returned no value");
         }
@@ -236625,7 +236568,7 @@ var init_focus = __esm({
         originCaptured = true;
         mutationStarted = true;
         stage = "init-unavailable";
-        const initRaw = await evaluate2(client, FOCUS_INIT_SCRIPT);
+        const initRaw = await evaluate3(client, FOCUS_INIT_SCRIPT);
         if (initRaw === void 0) {
           throw new Error("focus init evaluate returned no value");
         }
@@ -236639,11 +236582,11 @@ var init_focus = __esm({
         forwardHasActiveElement = forwardResult.hasActiveElement;
         forwardTruncated = forwardResult.truncated;
         stage = "reverse-walk-threw";
-        const reverseSetupResult = originCaptured ? await evaluate2(client, buildRestoreScript(origin.hadOriginalFocus, origin.scrollX, origin.scrollY)) : await evaluate2(client, MARKER_CLEANUP_SCRIPT);
+        const reverseSetupResult = originCaptured ? await evaluate3(client, buildRestoreScript(origin.hadOriginalFocus, origin.scrollX, origin.scrollY)) : await evaluate3(client, MARKER_CLEANUP_SCRIPT);
         if (reverseSetupResult === void 0) {
           throw new Error("focus reverse-walk restore/cleanup evaluate returned no value");
         }
-        const reverseReinit = await evaluate2(client, FOCUS_INIT_SCRIPT);
+        const reverseReinit = await evaluate3(client, FOCUS_INIT_SCRIPT);
         if (reverseReinit === void 0) {
           throw new Error("focus reverse-walk re-init evaluate returned no value");
         }
@@ -236659,13 +236602,13 @@ var init_focus = __esm({
       } finally {
         if (originCaptured) {
           try {
-            restoreResult = await evaluate2(client, buildRestoreScript(origin.hadOriginalFocus, origin.scrollX, origin.scrollY));
+            restoreResult = await evaluate3(client, buildRestoreScript(origin.hadOriginalFocus, origin.scrollX, origin.scrollY));
           } catch {
             markerCleanupFailed = true;
           }
         } else if (mutationStarted) {
           try {
-            const cleanup = await evaluate2(client, MARKER_CLEANUP_SCRIPT);
+            const cleanup = await evaluate3(client, MARKER_CLEANUP_SCRIPT);
             restoreResult = { focusRestored: false, markersRemoved: cleanup?.markersRemoved ?? false, scrollRestored: false };
           } catch {
             markerCleanupFailed = true;
@@ -238983,7 +238926,7 @@ function round32(value) {
 }
 async function captureStateRaster(ctx, client, state, id, borderRect2) {
   const baselinePath = path28.join(ctx.dir, "screenshot.png");
-  if (!fs23.existsSync(baselinePath)) return void 0;
+  if (!fs24.existsSync(baselinePath)) return void 0;
   const response = await client.send("Page.captureScreenshot", { format: "png" });
   const statePng = Buffer.from(response.data, "base64");
   const imageName = `states/${sanitizeToken(state) || "state"}-${id}.png`;
@@ -238997,7 +238940,7 @@ async function captureStateRaster(ctx, client, state, id, borderRect2) {
   const scaleY = available ? stateImage.height / h : 1;
   const paddingCssPx = ctx.stateDiffPaddingCssPx ?? DEFAULT_STATE_DIFF_PADDING_CSS_PX;
   const raster = { screenshot: imageName, viewportScale: { available, innerWidth: available ? w : 0, innerHeight: available ? h : 0, scaleX: round32(scaleX), scaleY: round32(scaleY), ...available ? {} : { unavailableReason: "viewport-read-unavailable" } }, diffCrop: { paddingCssPx, borderRect: borderRect2 } };
-  const baseline = import_pngjs3.PNG.sync.read(fs23.readFileSync(baselinePath));
+  const baseline = import_pngjs3.PNG.sync.read(fs24.readFileSync(baselinePath));
   if (baseline.width !== stateImage.width || baseline.height !== stateImage.height) return { ...raster, diffUnavailableReason: "dimension-mismatch" };
   const x0 = Math.max(0, Math.floor((borderRect2.x - paddingCssPx) * scaleX));
   const y0 = Math.max(0, Math.floor((borderRect2.y - paddingCssPx) * scaleY));
@@ -239220,10 +239163,10 @@ async function captureOneElement(ctx, client, selector, index, nodeId, identity3
     ...raster ? { raster } : {}
   };
 }
-var fs23, path28, import_pngjs3, MAX_SELECTOR_MATCHES, MAX_AUTO_ELEMENTS, MAX_STRING_LEN, MAX_AFFECTED_ELEMENTS, DEFAULT_STATE_DIFF_PADDING_CSS_PX, STATE_CAPTURE_SETTLE_FRAMES, CONCRETE_STATES, CONCRETE_STATE_SET, INTERACTIVE_SELECTOR, ELIGIBLE_SELECTORS, PSEUDO_CLASS_MAP, STYLE_PROPS, collectStates;
+var fs24, path28, import_pngjs3, MAX_SELECTOR_MATCHES, MAX_AUTO_ELEMENTS, MAX_STRING_LEN, MAX_AFFECTED_ELEMENTS, DEFAULT_STATE_DIFF_PADDING_CSS_PX, STATE_CAPTURE_SETTLE_FRAMES, CONCRETE_STATES, CONCRETE_STATE_SET, INTERACTIVE_SELECTOR, ELIGIBLE_SELECTORS, PSEUDO_CLASS_MAP, STYLE_PROPS, collectStates;
 var init_states = __esm({
   "src/cdp/measure/collectors/states.ts"() {
-    fs23 = __toESM(require("node:fs"));
+    fs24 = __toESM(require("node:fs"));
     path28 = __toESM(require("node:path"));
     import_pngjs3 = __toESM(require_png());
     init_pixelmatch();
@@ -240033,7 +239976,7 @@ function generateSnapId() {
 }
 function readArrayCount(filePath, field) {
   try {
-    const value = JSON.parse(fs24.readFileSync(filePath, "utf8"));
+    const value = JSON.parse(fs25.readFileSync(filePath, "utf8"));
     return Array.isArray(value[field]) ? value[field].length : void 0;
   } catch {
     return void 0;
@@ -240055,7 +239998,7 @@ function artifactEntries(dir, artifacts, listCrops) {
 }
 function stateSummary(dir) {
   try {
-    const value = JSON.parse(fs24.readFileSync(path30.join(dir, "states.json"), "utf8"));
+    const value = JSON.parse(fs25.readFileSync(path30.join(dir, "states.json"), "utf8"));
     const lines = (value.elements ?? []).filter((element) => element.supported).map((element) => {
       const target = element.style?.changed ?? [];
       const descendants = (element.affected?.elements ?? []).filter((affected) => affected.relation !== "target" && (affected.style?.changed?.length ?? 0) > 0).map((affected) => `${affected.relation} ${affected.selector ?? "<identity unavailable>"}: ${(affected.style?.changed ?? []).join(", ")}`);
@@ -240230,7 +240173,7 @@ function buildSnapshotResult(captured) {
   const incomplete = (meta.collectors ?? []).filter((c) => c.status !== "ok");
   const elements = readArrayCount(path30.join(captured.dir, "geometry.json"), "elements");
   const artifacts = artifactEntries(captured.dir, captured.artifacts, Boolean(captured.listCrops));
-  const capturedFullSubstrate = fs24.existsSync(path30.join(captured.dir, "geometry.json"));
+  const capturedFullSubstrate = fs25.existsSync(path30.join(captured.dir, "geometry.json"));
   const stateMeasurement = stateSummary(captured.dir);
   return {
     tag: "snapshot",
@@ -240363,10 +240306,10 @@ async function cmdMeasureSnap(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var fs24, path30, import_crypto2, USAGE17;
+var fs25, path30, import_crypto2, USAGE17;
 var init_snap = __esm({
   "src/cdp/commands/measure/snap.ts"() {
-    fs24 = __toESM(require("fs"));
+    fs25 = __toESM(require("fs"));
     path30 = __toESM(require("path"));
     import_crypto2 = require("crypto");
     init_connection();
@@ -240532,7 +240475,7 @@ function viewport(meta, elements) {
   return { width: Math.max(0, ...elements.map((e) => e.rect.x + e.rect.width)), height: Math.max(0, ...elements.map((e) => e.rect.y + e.rect.height)) };
 }
 function readRequired(ref, filename) {
-  return JSON.parse(fs25.readFileSync(artifactPath(ref, filename), "utf8"));
+  return JSON.parse(fs26.readFileSync(artifactPath(ref, filename), "utf8"));
 }
 function finding(kind, element, detail, provenance) {
   return { kind, elementId: element?.id, backendNodeId: element?.backendNodeId ?? void 0, selector: element?.selector, rect: element ? rectOf(element.rect) : void 0, detail, provenance };
@@ -240788,7 +240731,7 @@ function checkSnapshot(ref, requested) {
 }
 function writeFindingCrop(ref, finding2, index) {
   if (!finding2.rect || !artifactExists(ref, "screenshot.png")) return void 0;
-  const source = import_pngjs4.PNG.sync.read(fs25.readFileSync(artifactPath(ref, "screenshot.png")));
+  const source = import_pngjs4.PNG.sync.read(fs26.readFileSync(artifactPath(ref, "screenshot.png")));
   const x = Math.max(0, Math.floor(finding2.rect.x));
   const y = Math.max(0, Math.floor(finding2.rect.y));
   const w = Math.max(1, Math.min(source.width - x, Math.ceil(finding2.rect.w)));
@@ -240800,10 +240743,10 @@ function writeFindingCrop(ref, finding2, index) {
   writeBinaryPrivate(path31.join(ref.dir, "findings", name), import_pngjs4.PNG.sync.write(crop));
   return `${ref.id}/findings/${name}`;
 }
-var fs25, path31, import_pngjs4, CHECK_NAMES;
+var fs26, path31, import_pngjs4, CHECK_NAMES;
 var init_check = __esm({
   "src/cdp/measure/check.ts"() {
-    fs25 = __toESM(require("fs"));
+    fs26 = __toESM(require("fs"));
     path31 = __toESM(require("path"));
     import_pngjs4 = __toESM(require_png());
     init_artifact();
@@ -241002,17 +240945,17 @@ function diffPngs(before, after, out, options = {}) {
   return { ok: true, width, height, diffPixelCount, threshold };
 }
 function readPng(pngPath) {
-  const buf = fs26.readFileSync(pngPath);
+  const buf = fs27.readFileSync(pngPath);
   return import_pngjs5.PNG.sync.read(buf);
 }
 function writePngPrivate(outPath, data32) {
-  fs26.mkdirSync(path32.dirname(outPath), { recursive: true, mode: 448 });
-  fs26.writeFileSync(outPath, data32, { mode: 384 });
+  fs27.mkdirSync(path32.dirname(outPath), { recursive: true, mode: 448 });
+  fs27.writeFileSync(outPath, data32, { mode: 384 });
 }
-var fs26, path32, import_pngjs5, DEFAULT_THRESHOLD;
+var fs27, path32, import_pngjs5, DEFAULT_THRESHOLD;
 var init_diff = __esm({
   "src/output/diff.ts"() {
-    fs26 = __toESM(require("node:fs"));
+    fs27 = __toESM(require("node:fs"));
     path32 = __toESM(require("node:path"));
     import_pngjs5 = __toESM(require_png());
     init_pixelmatch();
@@ -241024,7 +240967,7 @@ var init_diff = __esm({
 function readJson(ref, filename) {
   const file = artifactPath(ref, filename);
   try {
-    return JSON.parse(fs27.readFileSync(file, "utf8"));
+    return JSON.parse(fs28.readFileSync(file, "utf8"));
   } catch (error4) {
     throw new Error(`could not read ${filename} for snapshot ${ref.id} at ${file}: ${error4 instanceof Error ? error4.message : String(error4)}`);
   }
@@ -241140,8 +241083,8 @@ function overlaps(a, b) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 function rasterRegions(beforePath, afterPath, geometryRecords) {
-  const beforePng = import_pngjs6.PNG.sync.read(fs27.readFileSync(beforePath));
-  const afterPng = import_pngjs6.PNG.sync.read(fs27.readFileSync(afterPath));
+  const beforePng = import_pngjs6.PNG.sync.read(fs28.readFileSync(beforePath));
+  const afterPng = import_pngjs6.PNG.sync.read(fs28.readFileSync(afterPath));
   if (beforePng.width !== afterPng.width || beforePng.height !== afterPng.height) return [];
   const { width, height } = beforePng;
   const diff = new import_pngjs6.PNG({ width, height });
@@ -241317,10 +241260,10 @@ function diffSnapshots(before, after, options = {}) {
     changed: records.some((record5) => record5.geometryChanged || record5.textChanged || record5.formChanged || record5.mediaChanged || record5.styleDeltas.length > 0) || stateDeltas.some((state) => state.changed) || Boolean(raster?.outcome.ok && raster.outcome.diffPixelCount > 0)
   };
 }
-var fs27, path33, import_pngjs6, RECORD_IDENTITY_FIELDS;
+var fs28, path33, import_pngjs6, RECORD_IDENTITY_FIELDS;
 var init_diff2 = __esm({
   "src/cdp/measure/diff.ts"() {
-    fs27 = __toESM(require("fs"));
+    fs28 = __toESM(require("fs"));
     path33 = __toESM(require("path"));
     import_pngjs6 = __toESM(require_png());
     init_pixelmatch();
@@ -241599,7 +241542,7 @@ var init_census = __esm({
 
 // src/cdp/commands/measure/census.ts
 function targetsFromFile(filePath) {
-  const raw = fs28.readFileSync(filePath, "utf8");
+  const raw = fs29.readFileSync(filePath, "utf8");
   return raw.split(/\r?\n/).map((line4) => line4.trim()).filter((line4) => line4 && !line4.startsWith("#"));
 }
 function isAxis(value) {
@@ -241661,10 +241604,10 @@ async function cmdMeasureCensus(parsed, _args) {
     process.exitCode = 1;
   }
 }
-var fs28, USAGE20;
+var fs29, USAGE20;
 var init_census2 = __esm({
   "src/cdp/commands/measure/census.ts"() {
-    fs28 = __toESM(require("fs"));
+    fs29 = __toESM(require("fs"));
     init_snap();
     init_artifact();
     init_render();
@@ -242567,7 +242510,7 @@ function writeTextCrop(measurement, artifactDir) {
   const width = rect3?.width;
   const height = rect3?.height;
   if (!rect3 || !Number.isFinite(rect3.x) || !Number.isFinite(rect3.y) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw new Error("the selected element has no positive recorded geometry for a crop");
-  const source = import_pngjs7.PNG.sync.read(fs29.readFileSync(artifactPath(measurement.ref, "screenshot.png")));
+  const source = import_pngjs7.PNG.sync.read(fs30.readFileSync(artifactPath(measurement.ref, "screenshot.png")));
   const capturedViewport = capturedCssViewport(measurement.ref);
   const scaleX = source.width / capturedViewport.width;
   const scaleY = source.height / capturedViewport.height;
@@ -242591,10 +242534,10 @@ function writeTextCrop(measurement, artifactDir) {
     scale: { x: scaleX, y: scaleY }
   };
 }
-var fs29, path34, import_pngjs7;
+var fs30, path34, import_pngjs7;
 var init_text2 = __esm({
   "src/cdp/measure/text.ts"() {
-    fs29 = __toESM(require("node:fs"));
+    fs30 = __toESM(require("node:fs"));
     path34 = __toESM(require("node:path"));
     import_pngjs7 = __toESM(require_png());
     init_session_context();
@@ -242748,7 +242691,7 @@ effects: reads an existing snapshot and never drives the browser; --crop maps re
 // src/cdp/measure/sweep.ts
 function readJson2(filePath) {
   try {
-    return JSON.parse(fs30.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs31.readFileSync(filePath, "utf8"));
   } catch {
     return void 0;
   }
@@ -242915,11 +242858,11 @@ function writeSweepRecoveryArtifact(dir, recovery) {
   writeJsonPrivate(artifactPath2, recovery);
   return artifactPath2;
 }
-var crypto11, fs30, path35, SWEEP_AXES, DISCRETE_COMPUTED_PROPERTIES;
+var crypto11, fs31, path35, SWEEP_AXES, DISCRETE_COMPUTED_PROPERTIES;
 var init_sweep = __esm({
   "src/cdp/measure/sweep.ts"() {
     crypto11 = __toESM(require("crypto"));
-    fs30 = __toESM(require("fs"));
+    fs31 = __toESM(require("fs"));
     path35 = __toESM(require("path"));
     init_artifacts();
     SWEEP_AXES = ["width", "dpr", "zoom", "color-scheme", "reduced-motion"];
@@ -242963,7 +242906,7 @@ function sweepId() {
 }
 function writtenSnapshotArtifacts(dir) {
   try {
-    return fs31.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort().slice(0, 64);
+    return fs32.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort().slice(0, 64);
   } catch {
     return [];
   }
@@ -243122,10 +243065,10 @@ async function runMeasureSweep(parsed, _args, overrides = {}) {
     process.exitCode = 1;
   }
 }
-var fs31, path36, import_crypto3, USAGE23, SAMPLE_LIMIT, defaultDependencies, parsePositive;
+var fs32, path36, import_crypto3, USAGE23, SAMPLE_LIMIT, defaultDependencies, parsePositive;
 var init_sweep2 = __esm({
   "src/cdp/commands/measure/sweep.ts"() {
-    fs31 = __toESM(require("fs"));
+    fs32 = __toESM(require("fs"));
     path36 = __toESM(require("path"));
     import_crypto3 = require("crypto");
     init_connection();
@@ -244721,7 +244664,7 @@ async function stopComposedRecorder(opts) {
       recDir = row.dir;
     } else {
       recDir = recDirFor(opts.sessionDir, recId);
-      if (!fs32.existsSync(path37.join(recDir, "meta.json"))) {
+      if (!fs33.existsSync(path37.join(recDir, "meta.json"))) {
         if (scanned.classification !== "live") throw captureError("precondition", "recorder_unavailable", `This session has no live collector host (${scanned.classification}) and no finalized recording "${recId}".`);
         throw new Error(`No live motion collector named "${recId}".`);
       }
@@ -244730,10 +244673,10 @@ async function stopComposedRecorder(opts) {
     return finalFromMeta(recDir, recId);
   });
 }
-var fs32, path37, StartRecorderError;
+var fs33, path37, StartRecorderError;
 var init_recorder = __esm({
   "src/cdp/motion/recorder.ts"() {
-    fs32 = __toESM(require("node:fs"));
+    fs33 = __toESM(require("node:fs"));
     path37 = __toESM(require("node:path"));
     init_artifacts();
     init_errors();
@@ -244869,8 +244812,8 @@ async function handleHostedSessionOneShot(parsed, session, viewport2) {
     ensureFinalizedInventory(stopped.recDir);
     const video = deps6.encodeVideo(stopped.recDir, stopped.durationMs);
     const metaPath = path38.join(stopped.recDir, "meta.json");
-    if (fs33.existsSync(metaPath)) {
-      const meta = JSON.parse(fs33.readFileSync(metaPath, "utf8"));
+    if (fs34.existsSync(metaPath)) {
+      const meta = JSON.parse(fs34.readFileSync(metaPath, "utf8"));
       writeJsonPrivate(metaPath, { ...meta, video });
     }
     stopped.video = video;
@@ -244954,7 +244897,7 @@ function ensureFinalizedInventory(recDir) {
   ensurePrivateDir(path38.join(recDir, "frames"));
   for (const filename of ["rects.jsonl", "events.jsonl"]) {
     const artifactPath2 = path38.join(recDir, filename);
-    if (!fs33.existsSync(artifactPath2)) writeNdjsonPrivate(artifactPath2, []);
+    if (!fs34.existsSync(artifactPath2)) writeNdjsonPrivate(artifactPath2, []);
   }
 }
 function validateLifecycleInputs(parsed) {
@@ -245075,7 +245018,7 @@ function timestampedFrameManifest(recDir, frames2, manifestPath) {
 }
 function encodeVideoIfAvailable(recDir, _durationMs) {
   const framesDir = path38.join(recDir, "frames");
-  const frames2 = fs33.existsSync(framesDir) ? fs33.readdirSync(framesDir).filter((name) => name.endsWith(".png")).sort() : [];
+  const frames2 = fs34.existsSync(framesDir) ? fs34.readdirSync(framesDir).filter((name) => name.endsWith(".png")).sort() : [];
   if (frames2.length === 0) return { status: "unavailable", reason: "no_frames" };
   const probe = (0, import_child_process3.spawnSync)("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 5e3 });
   if (probe.error || probe.status !== 0 || !String(probe.stdout ?? "").includes("libvpx-vp9")) return { status: "unavailable", reason: "ffmpeg_or_vp9_encoder_unavailable" };
@@ -245107,17 +245050,17 @@ function encodeVideoIfAvailable(recDir, _durationMs) {
       "yuv420p",
       tempOutput
     ], { stdio: "ignore", timeout: encodeTimeoutMs(frames2.length) });
-    if (result.error || result.status !== 0 || !fs33.existsSync(tempOutput)) {
+    if (result.error || result.status !== 0 || !fs34.existsSync(tempOutput)) {
       return { status: "failed", reason: classifyEncodeFailure(result) };
     }
     try {
-      writeBinaryPrivate(path38.join(recDir, "video.webm"), fs33.readFileSync(tempOutput));
+      writeBinaryPrivate(path38.join(recDir, "video.webm"), fs34.readFileSync(tempOutput));
       return { status: "encoded" };
     } catch {
       return { status: "failed", reason: "video_install_failed" };
     }
   } finally {
-    fs33.rmSync(tempDir, { recursive: true, force: true });
+    fs34.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 function sleep3(ms) {
@@ -245164,8 +245107,8 @@ async function handleStop(parsed) {
     ensureFinalizedInventory(stopped.recDir);
     const video = deps6.encodeVideo(stopped.recDir, stopped.durationMs);
     const metaPath = path38.join(stopped.recDir, "meta.json");
-    if (fs33.existsSync(metaPath)) {
-      const meta = JSON.parse(fs33.readFileSync(metaPath, "utf8"));
+    if (fs34.existsSync(metaPath)) {
+      const meta = JSON.parse(fs34.readFileSync(metaPath, "utf8"));
       writeJsonPrivate(metaPath, { ...meta, video });
     }
     stopped.video = video;
@@ -245269,7 +245212,7 @@ function emitFinalizedResult(parsed, stopped) {
 }
 function baselineAvailability(recDir) {
   try {
-    const markers = JSON.parse(fs33.readFileSync(path38.join(recDir, "markers.json"), "utf8"));
+    const markers = JSON.parse(fs34.readFileSync(path38.join(recDir, "markers.json"), "utf8"));
     return markers.baselinesPending ? "pending" : typeof markers.performanceNowMs === "number" ? "available" : "unavailable";
   } catch {
     return "unavailable";
@@ -245282,26 +245225,26 @@ function emitCommandError(parsed, status, message, attrs = {}) {
 function listRecordingArtifacts(recDir) {
   let entries;
   try {
-    entries = fs33.readdirSync(recDir);
+    entries = fs34.readdirSync(recDir);
   } catch {
     return [];
   }
   const names = [];
   for (const entry of entries) {
     const full2 = path38.join(recDir, entry);
-    if (fs33.statSync(full2).isDirectory()) {
-      if (fs33.readdirSync(full2).length > 0) names.push(`${entry}/`);
+    if (fs34.statSync(full2).isDirectory()) {
+      if (fs34.readdirSync(full2).length > 0) names.push(`${entry}/`);
     } else {
       names.push(entry);
     }
   }
   return names.sort().map((name) => ({ name }));
 }
-var fs33, path38, crypto12, import_child_process3, deps6, USAGE29, DoActionError;
+var fs34, path38, crypto12, import_child_process3, deps6, USAGE29, DoActionError;
 var init_rec = __esm({
   "src/cdp/commands/motion/rec.ts"() {
     init_connection();
-    fs33 = __toESM(require("fs"));
+    fs34 = __toESM(require("fs"));
     path38 = __toESM(require("path"));
     crypto12 = __toESM(require("crypto"));
     import_child_process3 = require("child_process");
@@ -245365,10 +245308,10 @@ effects:
 // src/cdp/motion/mask.ts
 function createMotionMask(ref) {
   const framesDir = recordingArtifactPath(ref, "frames");
-  if (!fs34.statSync(framesDir).isDirectory()) {
+  if (!fs35.statSync(framesDir).isDirectory()) {
     throw new Error(`Recording ${ref.id} has frames but ${framesDir} is not a directory; create a finalized recording with \`capture motion rec\`.`);
   }
-  const allFrameFiles = fs34.readdirSync(framesDir).filter((name) => name.endsWith(".png")).sort((a, b) => a.localeCompare(b, void 0, { numeric: true }));
+  const allFrameFiles = fs35.readdirSync(framesDir).filter((name) => name.endsWith(".png")).sort((a, b) => a.localeCompare(b, void 0, { numeric: true }));
   if (allFrameFiles.length < 2) {
     throw new Error(`Recording ${ref.id} has ${allFrameFiles.length} frame PNG(s) at ${framesDir}; motion mask needs at least two frames. Record again with \`capture motion rec\`.`);
   }
@@ -245406,7 +245349,7 @@ function createMotionMask(ref) {
         height = outcome.height;
         composite2 = new import_pngjs8.PNG({ width, height, fill: true });
       }
-      const diff = import_pngjs8.PNG.sync.read(fs34.readFileSync(diffPath));
+      const diff = import_pngjs8.PNG.sync.read(fs35.readFileSync(diffPath));
       const pixels = [];
       for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
@@ -245439,17 +245382,17 @@ function createMotionMask(ref) {
     ));
     return { outputPath, width, height, comparedFramePairs: samples.length, regions, caveat };
   } finally {
-    fs34.rmSync(workDir, { recursive: true, force: true });
+    fs35.rmSync(workDir, { recursive: true, force: true });
   }
 }
 function readPngDimensions(file) {
-  const fd = fs34.openSync(file, "r");
+  const fd = fs35.openSync(file, "r");
   try {
     const header = Buffer.alloc(24);
-    fs34.readSync(fd, header, 0, 24, 0);
+    fs35.readSync(fd, header, 0, 24, 0);
     return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
   } finally {
-    fs34.closeSync(fd);
+    fs35.closeSync(fd);
   }
 }
 function longestSameSizeRun(dims) {
@@ -245641,10 +245584,10 @@ function finiteNumber(value) {
 function round2(value) {
   return Math.round(value * 100) / 100;
 }
-var fs34, path39, import_pngjs8;
+var fs35, path39, import_pngjs8;
 var init_mask = __esm({
   "src/cdp/motion/mask.ts"() {
-    fs34 = __toESM(require("fs"));
+    fs35 = __toESM(require("fs"));
     path39 = __toESM(require("path"));
     import_pngjs8 = __toESM(require_png());
     init_diff();
@@ -246507,8 +246450,8 @@ function responseTimelineFromArtifacts(action, events, frames2, markers, state, 
 }
 function withFrameDeltas(ref, rects, markers) {
   const framesDir = artifactPath(ref, "frames", { mustExist: false });
-  if (!fs35.existsSync(framesDir) || !fs35.statSync(framesDir).isDirectory()) return [...rects];
-  const files = fs35.readdirSync(framesDir).filter((name) => name.endsWith(".png")).sort((a, b) => a.localeCompare(b, void 0, { numeric: true }));
+  if (!fs36.existsSync(framesDir) || !fs36.statSync(framesDir).isDirectory()) return [...rects];
+  const files = fs36.readdirSync(framesDir).filter((name) => name.endsWith(".png")).sort((a, b) => a.localeCompare(b, void 0, { numeric: true }));
   if (files.length < 2) return [...rects];
   const byFile = new Map(rects.filter((record5) => typeof record5.file === "string").map((record5) => [record5.file, record5]));
   const workDir = path40.join(ref.dir, ".response-diff-work");
@@ -246527,7 +246470,7 @@ function withFrameDeltas(ref, rects, markers) {
     }
     return output;
   } finally {
-    fs35.rmSync(workDir, { recursive: true, force: true });
+    fs36.rmSync(workDir, { recursive: true, force: true });
   }
 }
 function loadResponseTimeline(rec, action, occurrence) {
@@ -246552,10 +246495,10 @@ function loadResponseTimeline(rec, action, occurrence) {
 function actionOccurrenceLabel(action) {
   return `${action.label} (occurrence ${action.occurrence}, t=${action.startMs.toFixed(2)}ms)`;
 }
-var fs35, path40, ResponseActionSelectionError;
+var fs36, path40, ResponseActionSelectionError;
 var init_response = __esm({
   "src/cdp/motion/response.ts"() {
-    fs35 = __toESM(require("fs"));
+    fs36 = __toESM(require("fs"));
     path40 = __toESM(require("path"));
     init_diff();
     init_artifact();
@@ -246849,10 +246792,12 @@ async function handleOneShot2(parsed) {
   if (!active?.targetId && !url) return commandError(parsed, "no_session_target", "perf trace without a URL requires an active session tab.");
   let host;
   let started;
+  let ownedTab;
   try {
     const port = active?.port ?? parsed.port ?? await detectCdpPort();
     const sessionDir2 = active?.dir ?? oneShotDir(parsed.artifactDir);
     const targetId = active?.targetId ?? (await openTab(port, "about:blank")).id;
+    if (!active?.targetId) ownedTab = { port, id: targetId };
     const run = async () => {
       host = await ensureHost(sessionDir2, port, targetId);
       started = await startTrace(host);
@@ -246874,6 +246819,8 @@ async function handleOneShot2(parsed) {
     }
     const recovery = host && started && active ? `${detail}. Trace ${started.id} remains live at ${started.dir}; finalize it with \`capture perf trace --stop\` (or inspect \`capture session collectors\`).` : detail;
     commandError(parsed, "trace_failed", recovery);
+  } finally {
+    if (ownedTab) await closeTarget(ownedTab.port, ownedTab.id);
   }
 }
 async function cmdPerfTrace(parsed) {
@@ -266220,7 +266167,7 @@ async function cmdPerfVitals(parsed) {
   if (!input) return error(parsed, "invalid_target", "perf vitals requires one finalized trace id or absolute trace path.");
   try {
     const trace2 = resolveTraceRef(input);
-    const raw = JSON.parse(fs36.readFileSync(path42.join(trace2.dir, "trace.json"), "utf8"));
+    const raw = JSON.parse(fs37.readFileSync(path42.join(trace2.dir, "trace.json"), "utf8"));
     if (!Array.isArray(raw.traceEvents)) throw new Error("trace.json is not a Chrome trace with a traceEvents array");
     const analysis = await analyzeChromeTrace({ traceEvents: raw.traceEvents });
     const result = {
@@ -266236,10 +266183,10 @@ async function cmdPerfVitals(parsed) {
     error(parsed, "artifact_unavailable", cause instanceof Error ? cause.message : String(cause));
   }
 }
-var fs36, path42, HELP5;
+var fs37, path42, HELP5;
 var init_vitals = __esm({
   "src/cdp/commands/perf/vitals.ts"() {
-    fs36 = __toESM(require("node:fs"));
+    fs37 = __toESM(require("node:fs"));
     path42 = __toESM(require("node:path"));
     init_trace_analysis();
     init_artifact();
@@ -266372,7 +266319,7 @@ async function cmdPerfInsights(parsed) {
   if (!input) return error2(parsed, "invalid_target", "perf insights requires one finalized trace id or absolute trace path.");
   try {
     const trace2 = resolveTraceRef(input);
-    const raw = JSON.parse(fs37.readFileSync(path43.join(trace2.dir, "trace.json"), "utf8"));
+    const raw = JSON.parse(fs38.readFileSync(path43.join(trace2.dir, "trace.json"), "utf8"));
     if (!Array.isArray(raw.traceEvents)) throw new Error("trace.json is not a Chrome trace with a traceEvents array");
     const analysis = await analyzeChromeTrace({ traceEvents: raw.traceEvents });
     let remaining = parsed.limit ?? 25;
@@ -266408,10 +266355,10 @@ async function cmdPerfInsights(parsed) {
     error2(parsed, "artifact_unavailable", cause instanceof Error ? cause.message : String(cause));
   }
 }
-var fs37, path43, HELP6, FULL_EVENT_LIMIT, FULL_BYTE_LIMIT;
+var fs38, path43, HELP6, FULL_EVENT_LIMIT, FULL_BYTE_LIMIT;
 var init_insights2 = __esm({
   "src/cdp/commands/perf/insights.ts"() {
-    fs37 = __toESM(require("node:fs"));
+    fs38 = __toESM(require("node:fs"));
     path43 = __toESM(require("node:path"));
     init_trace_analysis();
     init_artifact();
@@ -266825,7 +266772,7 @@ var init_heap_snapshot = __esm({
             ancestor[current] = ancestor[parentNode];
           }
         };
-        const evaluate3 = (node) => {
+        const evaluate4 = (node) => {
           if (ancestor[node] === 0) return label2[node];
           compress(node);
           return label2[node];
@@ -266835,7 +266782,7 @@ var init_heap_snapshot = __esm({
           for (let cursor = reverse.starts[node]; cursor < reverse.starts[node + 1]; cursor += 1) {
             const predecessor = dfsNumber[this.sourceForEdge(reverse.edges[cursor])];
             if (predecessor === 0) continue;
-            const candidate = evaluate3(predecessor);
+            const candidate = evaluate4(predecessor);
             if (semi[candidate] < semi[current]) semi[current] = semi[candidate];
           }
           bucketNext[current] = bucketHead[semi[current]];
@@ -266845,7 +266792,7 @@ var init_heap_snapshot = __esm({
           bucketHead[parent[current]] = 0;
           while (member !== 0) {
             const next = bucketNext[member];
-            const candidate = evaluate3(member);
+            const candidate = evaluate4(member);
             idom[member] = semi[candidate] < semi[member] ? candidate : parent[current];
             member = next;
           }
@@ -266975,7 +266922,7 @@ function readHeapMeta(dir, ref) {
   const files = Array.isArray(raw.files) && raw.files.every((file) => file && typeof file === "object" && typeof file.name === "string" && typeof file.bytes === "number") ? raw.files : [];
   const snapshot = files.find((file) => file.name === "snapshot.heapsnapshot");
   let completion = raw.completion;
-  if (!snapshot || !fs38.existsSync(path44.join(dir, "snapshot.heapsnapshot")) || fs38.statSync(path44.join(dir, "snapshot.heapsnapshot")).size !== snapshot.bytes) completion = "truncated";
+  if (!snapshot || !fs39.existsSync(path44.join(dir, "snapshot.heapsnapshot")) || fs39.statSync(path44.join(dir, "snapshot.heapsnapshot")).size !== snapshot.bytes) completion = "truncated";
   return { id: raw.id, completion, ...typeof raw.reason === "string" ? { reason: raw.reason } : {}, ...typeof raw.url === "string" ? { url: raw.url } : {}, files };
 }
 function resolveHeapRef(ref) {
@@ -266993,7 +266940,7 @@ function resolveHeapRef(ref) {
 }
 function loadHeap(ref) {
   const snapshotPath = path44.join(ref.dir, "snapshot.heapsnapshot");
-  if (ref.meta.completion === "truncated" || !fs38.existsSync(snapshotPath)) {
+  if (ref.meta.completion === "truncated" || !fs39.existsSync(snapshotPath)) {
     throw captureError("artifact", "heap_snapshot_truncated", `Heap snapshot ${ref.id} is ${ref.meta.completion}; snapshot.heapsnapshot does not match its finalized inventory.`);
   }
   try {
@@ -267009,10 +266956,10 @@ function resultReference(ref) {
   const active = getActiveSession();
   return active && path44.join(active.dir, "heap", "snapshots", ref.id) === ref.dir ? ref.id : ref.dir;
 }
-var fs38, path44;
+var fs39, path44;
 var init_common2 = __esm({
   "src/cdp/commands/heap/common.ts"() {
-    fs38 = __toESM(require("node:fs"));
+    fs39 = __toESM(require("node:fs"));
     path44 = __toESM(require("node:path"));
     init_errors();
     init_heap_snapshot();
@@ -267067,21 +267014,18 @@ async function cmdHeapSnapshot(parsed) {
   }
   const port = selectedPort ?? await detectCdpPort();
   let snapshotDir;
-  let targetId;
-  if (url) {
-    const tab = await openTab(port, url);
-    targetId = tab.id;
-    const sessionDir2 = oneshotHeapDir(parsed.artifactDir);
-    snapshotDir = await collect(sessionDir2, port, targetId);
-  } else {
-    targetId = active.targetId;
-    snapshotDir = await withSessionLifecycle(active.dir, () => collect(active.dir, port, targetId));
+  const targetId = url ? (await openTab(port, url)).id : active.targetId;
+  let target;
+  try {
+    snapshotDir = url ? await collect(oneshotHeapDir(parsed.artifactDir), port, targetId) : await withSessionLifecycle(active.dir, () => collect(active.dir, port, targetId));
+    target = await findTabById(port, targetId);
+  } finally {
+    if (url) await closeTarget(port, targetId);
   }
-  const target = await findTabById(port, targetId);
   if (!target) throw new Error(`Heap snapshot target ${targetId} disappeared before its URL could be recorded.`);
   const ref = resolveHeapRef(snapshotDir);
   const heap2 = loadHeap(ref);
-  const bytes = fs39.statSync(path45.join(ref.dir, "snapshot.heapsnapshot")).size;
+  const bytes = fs40.statSync(path45.join(ref.dir, "snapshot.heapsnapshot")).size;
   emitResult({
     tag: "heap-snapshot",
     attrs: { heap: ref.id, path: ref.dir, url: target.url, ...completionAttrs(ref.meta), nodes: heap2.nodeCount, edges: heap2.edgeCount, bytes },
@@ -267090,10 +267034,10 @@ async function cmdHeapSnapshot(parsed) {
     followUp: fact`Query heap snapshot ${resultReference(ref)} with \`capture heap census ${resultReference(ref)}\`, \`capture heap objects ${resultReference(ref)} --constructor <name>\`, or \`capture heap retainers ${resultReference(ref)} --node <object-id>\`.`
   }, { json: parsed.json });
 }
-var fs39, path45, HELP8;
+var fs40, path45, HELP8;
 var init_snapshot2 = __esm({
   "src/cdp/commands/heap/snapshot.ts"() {
-    fs39 = __toESM(require("node:fs"));
+    fs40 = __toESM(require("node:fs"));
     path45 = __toESM(require("node:path"));
     init_errors();
     init_detect();
@@ -267564,7 +267508,7 @@ function writeHtml(pathname, html) {
     writePrivateFile(pathname, html);
   } catch (error4) {
     if (path46.resolve(pathname).startsWith(`${CAPTURE_ROOT}${path46.sep}`)) throw error4;
-    fs40.writeFileSync(pathname, html);
+    fs41.writeFileSync(pathname, html);
   }
 }
 function reportStrings(report) {
@@ -267727,11 +267671,11 @@ async function cmdLighthouse(parsed, _args) {
     limit: parsed.limit ?? 25
   }), { json: parsed.json });
 }
-var crypto14, fs40, path46, import_node_module, COMMAND_BLOCK10, HELP14, FULL_DATA_MAX;
+var crypto14, fs41, path46, import_node_module, COMMAND_BLOCK10, HELP14, FULL_DATA_MAX;
 var init_lighthouse = __esm({
   "src/cdp/commands/lighthouse.ts"() {
     crypto14 = __toESM(require("node:crypto"));
-    fs40 = __toESM(require("node:fs"));
+    fs41 = __toESM(require("node:fs"));
     path46 = __toESM(require("node:path"));
     import_node_module = require("node:module");
     init_detect();
@@ -267937,7 +267881,7 @@ var init_cdp2 = __esm({
 });
 
 // src/capture.ts
-var fs41 = __toESM(require("fs"));
+var fs42 = __toESM(require("fs"));
 var path48 = __toESM(require("path"));
 init_cdp2();
 init_errors();
@@ -267990,7 +267934,7 @@ function printVersion() {
   }
   try {
     const pkgPath = path48.resolve(__dirname, "..", "package.json");
-    const pkg = JSON.parse(fs41.readFileSync(pkgPath, "utf-8"));
+    const pkg = JSON.parse(fs42.readFileSync(pkgPath, "utf-8"));
     console.log(pkg.version);
   } catch {
     console.log("unknown");
@@ -268010,6 +267954,10 @@ async function main() {
   if (command === "__log-tail-serve") {
     const { runLogTailer: runLogTailer2 } = await Promise.resolve().then(() => (init_log_tailer(), log_tailer_exports));
     return runLogTailer2(process.argv.slice(3));
+  }
+  if (command === "__browser-idle-serve") {
+    const { serveBrowserIdleStop: serveBrowserIdleStop2 } = await Promise.resolve().then(() => (init_browser_process(), browser_process_exports));
+    return serveBrowserIdleStop2(process.argv[3]);
   }
   if (ROOTS.includes(command) || command === "__bridge-serve") {
     return cdpMain();
