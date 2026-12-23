@@ -147,7 +147,10 @@ const LSOF = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof';
  * found no listener; every other failure throws, so it is never read as "nothing is listening". */
 export function readTcpListeners(port?: number): string {
   try {
-    return execFileSync(LSOF, ['-nP', port === undefined ? '-iTCP' : `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpcn'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const output = execFileSync(LSOF, ['-nP', port === undefined ? '-iTCP' : `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpcn'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+    // BusyBox's lsof (Alpine) ignores every option and lists all open files.
+    if (output && !output.startsWith('p')) throw new Error('it ignored its options, as the BusyBox lsof does; install the lsof package');
+    return output;
   } catch (error) {
     const failure = error as Error & { status?: number | null; stdout?: string };
     if (failure.status === 1) return failure.stdout ?? '';

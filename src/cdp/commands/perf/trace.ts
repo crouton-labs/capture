@@ -10,7 +10,7 @@ import { stopAndReapCollectorHostAtSessionStop } from '../../host/lifecycle.js';
 import { resolveTraceRef } from '../../../output/artifact.js';
 import { emitResult, fact, formatArtifactList, type RenderableResult } from '../../../output/render.js';
 import { CAPTURE_ROOT, ensurePrivateDir, readPrivateFile, registerArtifactRoot } from '../../../session/artifacts.js';
-import { getActiveSession, sessionUsesPort } from '../../../session-context.js';
+import { assertSessionPort, getActiveSession } from '../../../session-context.js';
 import { withSessionLifecycle } from '../../../session/coordinator.js';
 import { driveOneShotAction } from '../motion/rec.js';
 
@@ -158,6 +158,7 @@ function oneShotDir(artifactDir?: string): string {
 async function handleStart(parsed: ParsedArgs): Promise<void> {
   const session = getActiveSession();
   if (!session?.targetId || session.port === undefined || session.port === null) return commandError(parsed, 'no_active_session', 'perf trace --start requires an active session with a target and CDP port.');
+  assertSessionPort(session, parsed.port);
   try {
     const started = await withSessionLifecycle(session.dir, async () => startTrace(await ensureHost(session.dir, session.port!, session.targetId!)));
     emitResult({
@@ -185,8 +186,8 @@ async function handleStop(parsed: ParsedArgs): Promise<void> {
 }
 
 async function handleOneShot(parsed: ParsedArgs): Promise<void> {
-  const session = getActiveSession();
-  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
+  const active = getActiveSession();
+  assertSessionPort(active, parsed.port);
   const url = parsed.positional[0];
   const durationMs = parsed.duration ?? 3_000;
   if (!Number.isFinite(durationMs) || durationMs < 0) return commandError(parsed, 'invalid_duration', '--duration must be a non-negative number of seconds.');

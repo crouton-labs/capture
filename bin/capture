@@ -4487,7 +4487,9 @@ async function probeHasPageTarget(port) {
 }
 function readTcpListeners(port) {
   try {
-    return (0, import_child_process.execFileSync)(LSOF, ["-nP", port === void 0 ? "-iTCP" : `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpcn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+    const output = (0, import_child_process.execFileSync)(LSOF, ["-nP", port === void 0 ? "-iTCP" : `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpcn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+    if (output && !output.startsWith("p")) throw new Error("it ignored its options, as the BusyBox lsof does; install the lsof package");
+    return output;
   } catch (error4) {
     const failure = error4;
     if (failure.status === 1) return failure.stdout ?? "";
@@ -8360,7 +8362,11 @@ function readSessionState(sessionDir2) {
   return parsed;
 }
 function sessionUsesPort(session, port) {
-  return port === void 0 || port === session.port;
+  return port === void 0 || !session.targetId || port === session.port;
+}
+function assertSessionPort(session, port) {
+  if (!session || sessionUsesPort(session, port)) return;
+  throw captureError("precondition", "not_session_port", `received: --port ${port}; the active session's tab is on port ${session.port}, and this command records that tab. Omit --port, or stop the session and start one on port ${port}.`);
 }
 function getActiveSession({ cleanStale = true } = {}) {
   const pointer = readActivePointer();
@@ -8473,6 +8479,7 @@ var init_session_context = __esm({
   "src/session-context.ts"() {
     fs3 = __toESM(require("node:fs"));
     path3 = __toESM(require("node:path"));
+    init_errors();
     init_artifacts();
   }
 });
@@ -244768,8 +244775,8 @@ async function cmdMotionRec(parsed, _args) {
 }
 async function handleOneShot(parsed, viewport2) {
   const url = parsed.positional[0];
-  const session = deps6.getActiveSession();
-  const active = url || !session || sessionUsesPort(session, parsed.port) ? session : null;
+  const active = deps6.getActiveSession();
+  if (!url) assertSessionPort(active, parsed.port);
   if (!parsed.do || parsed.positional.length > 1 || !url && !active) {
     return emitCommandError(parsed, "invalid_oneshot", "One-shot recording requires a URL (or an active session tab) and `--do <action>`.");
   }
@@ -245120,6 +245127,7 @@ async function handleStart(parsed, viewport2) {
   const session = deps6.getActiveSession();
   if (!session) return emitCommandError(parsed, "no_active_session", "No active capture session. Start one first: `capture session start --url <url>`.");
   if (!session.targetId) return emitCommandError(parsed, "no_session_target", "Active capture session has no target tab to record.");
+  assertSessionPort(session, parsed.port);
   let started;
   try {
     started = await deps6.startComposedRecorder({ sessionDir: session.dir, viewport: viewport2 });
@@ -246803,6 +246811,7 @@ function oneShotDir(artifactDir) {
 async function handleStart2(parsed) {
   const session = getActiveSession();
   if (!session?.targetId || session.port === void 0 || session.port === null) return commandError(parsed, "no_active_session", "perf trace --start requires an active session with a target and CDP port.");
+  assertSessionPort(session, parsed.port);
   try {
     const started = await withSessionLifecycle(session.dir, async () => startTrace(await ensureHost(session.dir, session.port, session.targetId)));
     emitResult({
@@ -246832,8 +246841,8 @@ async function handleStop2(parsed) {
   }
 }
 async function handleOneShot2(parsed) {
-  const session = getActiveSession();
-  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
+  const active = getActiveSession();
+  assertSessionPort(active, parsed.port);
   const url = parsed.positional[0];
   const durationMs = parsed.duration ?? 3e3;
   if (!Number.isFinite(durationMs) || durationMs < 0) return commandError(parsed, "invalid_duration", "--duration must be a non-negative number of seconds.");
@@ -267050,8 +267059,8 @@ async function cmdHeapSnapshot(parsed) {
     return;
   }
   const url = parsed.positional[0];
-  const session = getActiveSession();
-  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
+  const active = getActiveSession();
+  if (!url) assertSessionPort(active, parsed.port);
   const selectedPort = parsed.port ?? active?.port;
   if (!url && (!active?.targetId || selectedPort === null || selectedPort === void 0)) {
     throw captureError("precondition", "heap_snapshot_unavailable", "heap snapshot without a URL requires an active capture session with a target tab and CDP port.");
