@@ -5967,7 +5967,7 @@ __export(targets_exports, {
   requireTargetId: () => requireTargetId,
   scoreTabUrlMatch: () => scoreTabUrlMatch
 });
-async function getBrowserClient(port) {
+async function resolveBrowserWsUrl(port) {
   const versionResp = await fetch(`http://${CDP_LOOPBACK_HOST}:${port}/json/version`, { signal: AbortSignal.timeout(BROWSER_PROBE_TIMEOUT_MS) });
   if (!versionResp.ok) {
     throw new Error(
@@ -5982,26 +5982,28 @@ async function getBrowserClient(port) {
   }
   const browserWsUrl = new URL(version.webSocketDebuggerUrl);
   browserWsUrl.hostname = CDP_LOOPBACK_HOST;
-  const client = new CDPClient(browserWsUrl.toString());
-  await client.waitReady();
   touchOwnedBrowser(port);
-  return { client, browserWsUrl: browserWsUrl.toString() };
+  return browserWsUrl.toString();
+}
+async function getBrowserClient(port) {
+  const browserWsUrl = await resolveBrowserWsUrl(port);
+  const client = new CDPClient(browserWsUrl);
+  await client.waitReady();
+  return { client, browserWsUrl };
 }
 async function listTargets(port) {
-  const { client } = await getBrowserClient(port);
-  try {
-    await client.send("Target.setDiscoverTargets", { discover: true }, BROWSER_PROBE_TIMEOUT_MS);
-    const result = await client.send("Target.getTargets", {}, BROWSER_PROBE_TIMEOUT_MS);
-    return result.targetInfos.map((t) => ({
-      id: t.targetId,
-      title: t.title,
-      url: t.url,
-      type: t.type,
-      webSocketDebuggerUrl: `ws://${CDP_LOOPBACK_HOST}:${port}/devtools/page/${t.targetId}`
-    }));
-  } finally {
-    client.close();
-  }
+  await resolveBrowserWsUrl(port);
+  const resp = await fetch(`http://${CDP_LOOPBACK_HOST}:${port}/json/list`, { signal: AbortSignal.timeout(BROWSER_PROBE_TIMEOUT_MS) });
+  if (!resp.ok) throw new Error(`Failed to list targets on port ${port}: ${resp.status}`);
+  const targets = await resp.json();
+  return targets.map((t) => ({
+    id: t.id,
+    // Chromium HTML-escapes titles, and only titles, in this list.
+    title: t.title.replace(/&(?:amp|lt|gt|quot|#39);/g, (escaped) => HTML_ESCAPES[escaped]),
+    url: t.url,
+    type: t.type,
+    webSocketDebuggerUrl: `ws://${CDP_LOOPBACK_HOST}:${port}/devtools/page/${t.id}`
+  }));
 }
 async function findTab(port, urlPattern) {
   const targets = await listTargets(port);
@@ -6188,7 +6190,7 @@ async function openTab(port, url) {
     client.close();
   }
 }
-var BROWSER_PROBE_TIMEOUT_MS, AmbiguousPageTargetError;
+var BROWSER_PROBE_TIMEOUT_MS, HTML_ESCAPES, AmbiguousPageTargetError;
 var init_targets = __esm({
   "src/cdp/targets.ts"() {
     init_client();
@@ -6197,6 +6199,7 @@ var init_targets = __esm({
     init_browser_process();
     init_errors();
     BROWSER_PROBE_TIMEOUT_MS = 1e4;
+    HTML_ESCAPES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
     AmbiguousPageTargetError = class extends Error {
       constructor(candidates) {
         super(`More than one page tab is available:
