@@ -14,7 +14,7 @@ import {
   pickPreferredEndpoint,
 } from '../../detect.js';
 import { listTargets } from '../../targets.js';
-import { ownedBrowsersByPort, sweepOwnedBrowsers } from '../../browser-process.js';
+import { ownedBrowsersByPort } from '../../browser-process.js';
 import { type ParsedArgs } from '../../types.js';
 import {
   data,
@@ -33,7 +33,7 @@ input:
   --port <port>   probe one endpoint only, instead of discovering every localhost CDP endpoint; an active session's endpoint does not narrow it (CDP_PORT still pins one endpoint)
 
 output: <tabs endpoints=… tabs=…> — one section per reachable endpoint (port, app, page-tab count, preferred marker, and a capture-owned pid marker on any browser \`tab launch\` started) listing each page tab's target id (first 8 chars, enough for --target), title, and url; an endpoint that failed the tab fetch is an endpoints-unreachable fact, never a silent omission.
-effects: probes local CDP endpoints over HTTP/WebSocket; no page-observable writes. Also sweeps capture-launched browsers, stopping any that have exited, refused CDP connections, or gone idle — browsers capture did not start are never signalled.`;
+effects: probes local CDP endpoints over HTTP/WebSocket; no page-observable writes.`;
 
 export interface TabRow {
   id: string;
@@ -135,10 +135,6 @@ export async function cmdTabList(parsed: ParsedArgs, _args: string[]): Promise<v
     return;
   }
 
-  // The probe agents run constantly is also where abandoned owned browsers
-  // die: sweeping here is what keeps a launch from outliving the agent that
-  // made it, without any daemon in the picture.
-  await sweepOwnedBrowsers();
   const owned = ownedBrowsersByPort();
   const reachable: EndpointTabs[] = [];
   const unreachable: UnreachableEndpoint[] = [];

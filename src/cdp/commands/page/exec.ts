@@ -18,13 +18,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { type ParsedArgs } from '../../types.js';
 import { withPageAction, type SettleFacts } from '../../connection.js';
-import { CaptureError, captureError } from '../../../errors.js';
+import { CaptureError } from '../../../errors.js';
 import { buildExecExpression } from '../../exec-expression.js';
 import { getActiveSession } from '../../../session-context.js';
 import { createOneshotSession } from '../../../session/commands.js';
 import { writePrivateFile } from '../../../session/artifacts.js';
-import { withScopeSerialization } from '../../scope-lock.js';
-import { isMotionHeldClient } from '../../host/held-client.js';
 import { hasImports, bundleExec } from '../../../vault/bundle.js';
 import {
   capped,
@@ -59,7 +57,7 @@ input:
 output:
   <exec-result result-chars=…> — the JSON-serialized return value inline, escaped and capped at ${GENEROUS_RESULT_CAP} chars; a larger result is also written whole to a private artifact file (the active session's page/ dir, else a one-shot artifact dir) whose absolute path appears in the block. --json mirrors the same block with the value at full fidelity.
 effects:
-  runs the code in the page with full DOM/JS access — whatever the code mutates, it mutates; emulates focus on the tab for the duration of the call (disabled again before the command returns); writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded
+  runs the code in the page with full DOM/JS access — whatever the code mutates, it mutates; emulates focus on the tab until the command's connection closes, or until the recording stops when one is live; writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded
 boundary:
   the code sees the tab's actual current viewport (window.innerWidth/innerHeight). A --viewport on page shot or measure snap is a transient override cleared when that command returns, so geometry read here does not reflect it; exec takes no viewport flag.`;
 
@@ -72,10 +70,9 @@ export interface PageExecDeps {
   withPageAction: typeof withPageAction;
   getActiveSession: typeof getActiveSession;
   createOneshotSession: typeof createOneshotSession;
-  isMotionHeldClient: typeof isMotionHeldClient;
 }
 
-let deps: PageExecDeps = { withPageAction, getActiveSession, createOneshotSession, isMotionHeldClient };
+let deps: PageExecDeps = { withPageAction, getActiveSession, createOneshotSession };
 
 /** Swap the connection/session seams for the CDP-stub tests. */
 export function __setPageExecDepsForTest(overrides: Partial<PageExecDeps>): () => void {
@@ -144,7 +141,7 @@ function describePageException(details: ExceptionDetails): string {
   return exception.description ?? details.text ?? 'Unknown error';
 }
 
-/** The structural client surface the focus/evaluation scope drives — the
+/** The structural client surface the evaluation drives — the
  * subset of `CDPClient` both a direct connection and the recorder-held
  * adapter satisfy. */
 interface ExecClient {
@@ -163,87 +160,23 @@ function isRequestTimeout(error: unknown): boolean {
   return error instanceof Error && /CDP request timeout \(\d+ms\): Runtime\.evaluate|collector-host CDP call "Runtime\.evaluate" failed: CDP request timeout/.test(error.message);
 }
 
-/**
- * The one focus-emulation state transaction: focus true → evaluate → focus
- * false. A lost enable response does not prove Chrome rejected the override,
- * so restoration ownership is claimed BEFORE the enable is awaited and the
- * matching disable is always sent exactly once in `finally`. A disable
- * failure prevents success: alone it throws a typed cleanup failure; paired
- * with a primary failure it throws an `AggregateError` preserving both.
- */
-async function focusScopedEvaluate(client: ExecClient, expression: string, evaluationTimeoutMs: number): Promise<EvalResult> {
-  let ownsFocusOverride = false;
-  let primaryFailed = false;
-  let primaryError: unknown;
+/** Evaluates the code, terminating it in the page when the deadline passes. */
+async function evaluate(client: ExecClient, expression: string, evaluationTimeoutMs: number): Promise<EvalResult> {
   try {
-    // Emulate focus so network requests the code triggers aren't deferred
-    // by the browser, without foregrounding the tab.
-    ownsFocusOverride = true;
-    await client.send('Emulation.setFocusEmulationEnabled', { enabled: true }, evaluationTimeoutMs);
-    try {
-      return (await client.send('Runtime.evaluate', {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-      }, evaluationTimeoutMs)) as EvalResult;
-    } catch (error) {
-      if (!isRequestTimeout(error)) throw error;
-      try {
-        await client.send('Runtime.terminateExecution', {}, TERMINATE_TIMEOUT_MS);
-        throw new ExecDeadlineError('completed', evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution completed.`);
-      } catch (terminationError) {
-        if (terminationError instanceof ExecDeadlineError) throw terminationError;
-        throw new ExecDeadlineError('blocked', evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution did not complete within ${TERMINATE_TIMEOUT_MS}ms, so the renderer remains blocked until this target navigates or closes.`);
-      }
-    }
+    return (await client.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    }, evaluationTimeoutMs)) as EvalResult;
   } catch (error) {
-    primaryFailed = true;
-    primaryError = error;
-    throw error;
-  } finally {
-    if (ownsFocusOverride) {
-      try {
-        await client.send('Emulation.setFocusEmulationEnabled', { enabled: false }, evaluationTimeoutMs);
-      } catch (error) {
-        const cleanupError = captureError(
-          'cleanup',
-          'focus_cleanup_failed',
-          'Emulation.setFocusEmulationEnabled(false) failed after page exec — the tab may retain a focus-emulation override.',
-          error,
-        );
-        if (primaryFailed) {
-          throw new AggregateError(
-            [primaryError, cleanupError],
-            'page exec failed and focus-emulation cleanup also failed.',
-            { cause: primaryError },
-          );
-        }
-        throw cleanupError;
-      }
+    if (!isRequestTimeout(error)) throw error;
+    try {
+      await client.send('Runtime.terminateExecution', {}, TERMINATE_TIMEOUT_MS);
+    } catch {
+      throw new ExecDeadlineError('blocked', evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution did not complete within ${TERMINATE_TIMEOUT_MS}ms, so the renderer remains blocked until this target navigates or closes.`);
     }
+    throw new ExecDeadlineError('completed', evaluationTimeoutMs, `Evaluation exceeded ${evaluationTimeoutMs}ms; Runtime.terminateExecution completed.`);
   }
-}
-
-/**
- * Runs the focus/evaluation scope, serialized when the connection is the
- * recorder-held one. The recorder holds ONE persistent tab connection whose
- * focus-emulation state outlives any single command, so two concurrent
- * routed execs could otherwise clear one another's live override; the
- * entire three-request scope therefore runs under the owning session's
- * `.focus-scope.lock` via the shared scope-serialization authority
- * (`../../scope-lock.js`), passing this module's injectable seams so the
- * test-controlled deps govern the held/session branch. A direct connection
- * needs no lock — its emulation state is scoped to its own websocket
- * session, which closes with the command.
- */
-async function evaluateWithFocusEmulation(client: ExecClient, expression: string, evaluationTimeoutMs: number): Promise<EvalResult> {
-  return withScopeSerialization(
-    client,
-    'focus',
-    'page exec',
-    () => focusScopedEvaluate(client, expression, evaluationTimeoutMs),
-    { isMotionHeldClient: deps.isMotionHeldClient, getActiveSession: deps.getActiveSession },
-  );
 }
 
 export async function cmdPageExec(parsed: ParsedArgs, _args: string[]): Promise<void> {
@@ -315,7 +248,7 @@ export async function cmdPageExec(parsed: ParsedArgs, _args: string[]): Promise<
     const outcome = await deps.withPageAction(
       { ...parsed, command: 'exec' },
       { settleMs: settle },
-      (client) => evaluateWithFocusEmulation(client, expression, evaluationTimeoutMs),
+      (client) => evaluate(client, expression, evaluationTimeoutMs),
     );
     evalResult = outcome.result;
     settleFacts = outcome.settle;
@@ -328,19 +261,10 @@ export async function cmdPageExec(parsed: ParsedArgs, _args: string[]): Promise<
       );
     }
     // A typed failure (e.g. `recorder_unavailable` from strict A2 routing,
-    // `har_missing`, or a lone `focus_cleanup_failed`) crosses the boundary
+    // `har_missing`) crosses the boundary
     // unrelabeled — only a genuinely untyped error is the exec-specific
     // `exec_failed`.
     if (err instanceof CaptureError) throw err;
-    if (err instanceof AggregateError && err.errors.length === 2) {
-      // The primary+disable dual failure — preserve both facts distinctly.
-      const message = (value: unknown) => (value instanceof Error ? value.message : String(value));
-      return emitExecError(
-        parsed,
-        'exec_failed',
-        fact`execution failed (${message(err.errors[0])}) and focus-emulation cleanup also failed (${message(err.errors[1])})`,
-      );
-    }
     return emitExecError(
       parsed,
       'exec_failed',

@@ -38,9 +38,8 @@ export async function getBrowserClient(
   browserWsUrl.hostname = CDP_LOOPBACK_HOST;
   const client = new CDPClient(browserWsUrl.toString());
   await client.waitReady();
-  // Every browser-level connection funnels through here, which makes this the
-  // one place that can tell capture's idle sweep the browser is still in use.
-  // A port capture did not launch has no registry record and this is a no-op.
+  // A command that finds its browser by detection names no port up front, so
+  // this is where its use is recorded.
   touchOwnedBrowser(port);
   return { client, browserWsUrl: browserWsUrl.toString() };
 }
@@ -291,7 +290,8 @@ export function requireTargetId(
  * Closes exactly one target through the browser-level connection, the mirror of
  * `openTab`. Transactional owners (session-start rollback) call this to release
  * ONLY the target this attempt opened; it never touches foreign/pre-existing
- * tabs. Throws when `Target.closeTarget` reports the target was not closed.
+ * tabs. A target that is already gone counts as closed; throws when
+ * `Target.closeTarget` reports the target was not closed.
  */
 export async function closeTarget(port: number, targetId: string): Promise<void> {
   const { client } = await getBrowserClient(port);
@@ -302,6 +302,8 @@ export async function closeTarget(port: number, targetId: string): Promise<void>
     if (result?.success === false) {
       throw new Error(`Target.closeTarget reported no close for target ${targetId} on port ${port}.`);
     }
+  } catch (error) {
+    if (!(error instanceof Error && error.message === 'No target with given id found')) throw error;
   } finally {
     client.close();
   }

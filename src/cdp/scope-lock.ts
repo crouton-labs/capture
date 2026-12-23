@@ -1,6 +1,6 @@
 /**
  * Cross-caller serialization for target-scoped multi-request CDP state
- * scopes (A2): focus emulation (`page exec`), the device-metrics/viewport
+ * scopes (A2): the device-metrics/viewport
  * override (screenshot capture), and the Accessibility domain (full AX tree
  * reads). Each scope is an enable→work→restore sequence whose intermediate
  * state lives on the connection. A DIRECT connection needs no serialization —
@@ -38,22 +38,18 @@ export function __setScopeSerializationDepsForTest(overrides: Partial<ScopeSeria
  * Runs `fn` — one complete state scope against `client` — serialized under
  * the active session's `.<scope>-scope.lock` when the client is the
  * recorder-held adapter; a direct connection runs it unlocked. `command`
- * names the caller in the missing-session failure. Callers with their own
- * injectable dependency seam (`page exec`) pass `overrides` so one seam
- * controls the whole branch; everyone else uses this module's defaults.
+ * names the caller in the missing-session failure.
  */
 export async function withScopeSerialization<T>(
   client: unknown,
   scope: string,
   command: string,
   fn: () => Promise<T>,
-  overrides?: ScopeSerializationDeps,
 ): Promise<T> {
-  const d = overrides ?? deps;
-  if (!d.isMotionHeldClient(client)) {
+  if (!deps.isMotionHeldClient(client)) {
     return fn();
   }
-  const session = d.getActiveSession();
+  const session = deps.getActiveSession();
   if (!session) {
     throw captureError(
       'internal',

@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { type ParsedArgs } from '../../types.js';
 import { detectCdpPort } from '../../detect.js';
-import { openTab } from '../../targets.js';
+import { closeTarget, openTab } from '../../targets.js';
 import { collectorHostSocketPath, startCollectorHost } from '../../bridge/spawn.js';
 import { sendHostRequest, type HostResponse } from '../../host/client.js';
 import { scanCollectorHost, type CollectorHostHandle } from '../../host/handle.js';
@@ -186,18 +186,22 @@ async function handleStop(parsed: ParsedArgs): Promise<void> {
 }
 
 async function handleOneShot(parsed: ParsedArgs): Promise<void> {
-  const active = getActiveSession();
+  const session = getActiveSession();
+  // A session without a tab has nothing to trace in place, so a URL is traced as if there were no session.
+  const active = session?.targetId ? session : null;
   assertSessionPort(active, parsed.port);
   const url = parsed.positional[0];
   const durationMs = parsed.duration ?? 3_000;
   if (!Number.isFinite(durationMs) || durationMs < 0) return commandError(parsed, 'invalid_duration', '--duration must be a non-negative number of seconds.');
-  if (!active?.targetId && !url) return commandError(parsed, 'no_session_target', 'perf trace without a URL requires an active session tab.');
+  if (!active && !url) return commandError(parsed, 'no_session_target', 'perf trace without a URL requires an active session tab.');
   let host: CollectorHostHandle | undefined;
   let started: { id: string; dir: string } | undefined;
+  let ownedTab: { port: number; id: string } | undefined;
   try {
     const port = active?.port ?? parsed.port ?? await detectCdpPort();
     const sessionDir = active?.dir ?? oneShotDir(parsed.artifactDir);
     const targetId = active?.targetId ?? (await openTab(port, 'about:blank')).id;
+    if (!active) ownedTab = { port, id: targetId };
     const run = async (): Promise<TraceArtifact> => {
       host = await ensureHost(sessionDir, port, targetId);
       started = await startTrace(host);
@@ -224,6 +228,8 @@ async function handleOneShot(parsed: ParsedArgs): Promise<void> {
       ? `${detail}. Trace ${started.id} remains live at ${started.dir}; finalize it with \`capture perf trace --stop\` (or inspect \`capture session collectors\`).`
       : detail;
     commandError(parsed, 'trace_failed', recovery);
+  } finally {
+    if (ownedTab) await closeTarget(ownedTab.port, ownedTab.id);
   }
 }
 

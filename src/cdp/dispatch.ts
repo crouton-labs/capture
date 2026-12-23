@@ -8,6 +8,7 @@
  *     before any branch main runs.
  */
 import { parseCliSyntax, resolveCliContext, validateCliInvocation } from './args.js';
+import { markBrowsersInUse } from './browser-process.js';
 import { type ParsedArgs } from './types.js';
 import { isGateLeaf, rejectUnsupportedGate } from './commands/gate-guard.js';
 import { getActiveSession } from '../session-context.js';
@@ -82,6 +83,7 @@ export async function cdpMain(): Promise<void> {
 
   validateCliInvocation(parsed);
   const resolved = resolveCliContext(parsed);
+  if (resolved.command !== '__bridge-serve') markBrowsersInUse(resolved.port);
 
   switch (resolved.command) {
     case 'session':

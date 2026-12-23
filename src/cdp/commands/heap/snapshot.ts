@@ -1,10 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type ParsedArgs } from '../../types.js';
+import { type CDPTarget, type ParsedArgs } from '../../types.js';
 import { captureError } from '../../../errors.js';
 import { detectCdpPort } from '../../detect.js';
-import { findTabById, openTab } from '../../targets.js';
+import { closeTarget, findTabById, openTab } from '../../targets.js';
 import { collectorHostSocketPath, startCollectorHost } from '../../bridge/spawn.js';
+import { waitForLoad } from '../../record.js';
 import { sendHostRequest } from '../../host/client.js';
 import { scanCollectorHost, type CollectorHostHandle } from '../../host/handle.js';
 import { stopAndReapCollectorHostAtSessionStop } from '../../host/lifecycle.js';
@@ -70,17 +71,19 @@ export async function cmdHeapSnapshot(parsed: ParsedArgs): Promise<void> {
   }
   const port = selectedPort ?? await detectCdpPort();
   let snapshotDir: string;
-  let targetId: string;
-  if (url) {
-    const tab = await openTab(port, url);
-    targetId = tab.id;
-    const sessionDir = oneshotHeapDir(parsed.artifactDir);
-    snapshotDir = await collect(sessionDir, port, targetId);
-  } else {
-    targetId = active!.targetId!;
-    snapshotDir = await withSessionLifecycle(active!.dir, () => collect(active!.dir, port, targetId));
+  const opened = url ? await openTab(port, url) : null;
+  const targetId = opened?.id ?? active!.targetId!;
+  let loading = false;
+  let target: CDPTarget | null;
+  try {
+    if (opened) loading = !(await waitForLoad(opened, url));
+    snapshotDir = opened
+      ? await collect(oneshotHeapDir(parsed.artifactDir), port, targetId)
+      : await withSessionLifecycle(active!.dir, () => collect(active!.dir, port, targetId));
+    target = await findTabById(port, targetId);
+  } finally {
+    if (opened) await closeTarget(port, targetId);
   }
-  const target = await findTabById(port, targetId);
   if (!target) throw new Error(`Heap snapshot target ${targetId} disappeared before its URL could be recorded.`);
   const ref = resolveHeapRef(snapshotDir);
   const heap = loadHeap(ref);
@@ -89,6 +92,7 @@ export async function cmdHeapSnapshot(parsed: ParsedArgs): Promise<void> {
     tag: 'heap-snapshot',
     attrs: { heap: ref.id, path: ref.dir, url: target.url, ...completionAttrs(ref.meta), nodes: heap.nodeCount, edges: heap.edgeCount, bytes },
     summary: text`Chrome's own .heapsnapshot, taken after Chrome's forced pre-snapshot garbage collection. This is the V8 JavaScript heap of one renderer, not the browser process's memory.`,
+    sections: loading ? [text`the page was still loading when this snapshot was taken: its load event did not fire within 10s.`] : [],
     artifacts: formatArtifactList([{ name: 'snapshot.heapsnapshot', note: `${bytes} bytes` }]),
     followUp: fact`Query heap snapshot ${resultReference(ref)} with \`capture heap census ${resultReference(ref)}\`, \`capture heap objects ${resultReference(ref)} --constructor <name>\`, or \`capture heap retainers ${resultReference(ref)} --node <object-id>\`.`,
   }, { json: parsed.json });

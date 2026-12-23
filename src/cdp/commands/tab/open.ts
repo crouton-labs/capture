@@ -24,11 +24,11 @@ input:
   --new           always create a fresh background tab instead of reusing a matching one
   --port <port>   CDP endpoint (default: the auto-discovered preferred endpoint)
 
-output: <tab-opened port=… target=…> — the tab's target id (first 8 chars are enough for --target), title, and url.
+output: <tab-opened port=… target=…> — the tab's target id (first 8 chars are enough for --target), title, and url, plus a line saying the page is still loading when its load event did not fire within 10s.
 effects: opens (or reuses) a background browser tab and waits up to 10s for its load event.`;
 
 /** Pure `<tab-opened>` result builder — exported for tests. */
-export function buildTabOpenedResult(tab: CDPTarget, port: number): RenderableResult {
+export function buildTabOpenedResult(tab: CDPTarget, port: number, loading: boolean): RenderableResult {
   return {
     tag: 'tab-opened',
     attrs: { port, target: tab.id },
@@ -40,6 +40,7 @@ export function buildTabOpenedResult(tab: CDPTarget, port: number): RenderableRe
       text`"  `,
       data(tab.url, 300),
     ),
+    sections: loading ? [text`the page is still loading: its load event did not fire within 10s.`] : [],
     followUp: line(
       text`capture page shot --port `,
       data(port),
@@ -80,12 +81,12 @@ export async function cmdTabOpen(parsed: ParsedArgs, _args: string[]): Promise<v
     );
   }
 
-  let tab: CDPTarget;
+  let opened: { tab: CDPTarget; loading: boolean };
   try {
-    tab = await navigateAndWait(port, url, { forceNew: parsed.new });
+    opened = await navigateAndWait(port, url, { forceNew: parsed.new });
   } catch (err) {
     throw captureError('world', 'open_failed', `received: \`${url}\`; opening it on port ${port} failed: ${errorMessage(err)}`, err);
   }
 
-  emitResult(buildTabOpenedResult(tab, port), { json: parsed.json });
+  emitResult(buildTabOpenedResult(opened.tab, port, opened.loading), { json: parsed.json });
 }
