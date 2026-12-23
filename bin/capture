@@ -229659,7 +229659,7 @@ input:
 output:
   <exec-result result-chars=\u2026> \u2014 the JSON-serialized return value inline, escaped and capped at ${GENEROUS_RESULT_CAP} chars; a larger result is also written whole to a private artifact file (the active session's page/ dir, else a one-shot artifact dir) whose absolute path appears in the block. --json mirrors the same block with the value at full fidelity.
 effects:
-  runs the code in the page with full DOM/JS access \u2014 whatever the code mutates, it mutates; emulates focus on the tab for the duration of the call (disabled again before the command returns); writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded
+  runs the code in the page with full DOM/JS access \u2014 whatever the code mutates, it mutates; emulates focus on the tab until the command's connection closes, or until the recording stops when one is live; writes the oversize-result artifact file under --artifact-dir when sessionless and the inline cap is exceeded
 boundary:
   the code sees the tab's actual current viewport (window.innerWidth/innerHeight). A --viewport on page shot or measure snap is a transient override cleared when that command returns, so geometry read here does not reflect it; exec takes no viewport flag.`;
     deps3 = { withPageAction, getActiveSession, createOneshotSession };
@@ -230718,7 +230718,7 @@ input:
   --headed        run with a visible window instead of headless
 
 output: <browser-launched port=\u2026 pid=\u2026> \u2014 the port to pass as --port, the pid capture owns, and the executable that answered with its provenance (CAPTURE_BROWSER, puppeteer-cache, or system).
-effects: spawns a detached browser with a private profile under CAPTURE_ROOT, and registers it as capture-owned. Capture stops it on \`capture tab quit\`, or on the first later capture invocation once it has been unused for ${IDLE_REAP_MS / 6e4} minutes; a browser capture did not start is never signalled. Also sweeps previously-launched browsers that have exited, refused CDP connections, or gone idle.`;
+effects: spawns a detached browser with a private profile under CAPTURE_ROOT, and registers it as capture-owned. Capture stops it on \`capture tab quit\`, or by itself once no capture command has used it for ${IDLE_REAP_MS / 6e4} minutes; a browser capture did not start is never signalled.`;
   }
 });
 
@@ -230898,7 +230898,7 @@ input:
   --port <port>   probe one endpoint only, instead of discovering every localhost CDP endpoint; an active session's endpoint does not narrow it (CDP_PORT still pins one endpoint)
 
 output: <tabs endpoints=\u2026 tabs=\u2026> \u2014 one section per reachable endpoint (port, app, page-tab count, preferred marker, and a capture-owned pid marker on any browser \`tab launch\` started) listing each page tab's target id (first 8 chars, enough for --target), title, and url; an endpoint that failed the tab fetch is an endpoints-unreachable fact, never a silent omission.
-effects: probes local CDP endpoints over HTTP/WebSocket; no page-observable writes. Also sweeps capture-launched browsers, stopping any that have exited, refused CDP connections, or gone idle \u2014 browsers capture did not start are never signalled.`;
+effects: probes local CDP endpoints over HTTP/WebSocket; no page-observable writes.`;
     ARC_ENDPOINT_NOTE = text`  note: Arc exposes only tabs opened over CDP as page targets; the tabs in its windows are not listed. Open one with "capture tab open <url> --port <port>", then "capture session start --port <port> --target <id>".`;
   }
 });
@@ -230970,7 +230970,7 @@ input:
   --new           always create a fresh background tab instead of reusing a matching one
   --port <port>   CDP endpoint (default: the auto-discovered preferred endpoint)
 
-output: <tab-opened port=\u2026 target=\u2026> \u2014 the tab's target id (first 8 chars are enough for --target), title, and url.
+output: <tab-opened port=\u2026 target=\u2026> \u2014 the tab's target id (first 8 chars are enough for --target), title, and url, plus a line saying the page is still loading when its load event did not fire within 10s.
 effects: opens (or reuses) a background browser tab and waits up to 10s for its load event.`;
   }
 });

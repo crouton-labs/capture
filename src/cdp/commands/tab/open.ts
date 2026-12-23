@@ -24,7 +24,7 @@ input:
   --new           always create a fresh background tab instead of reusing a matching one
   --port <port>   CDP endpoint (default: the auto-discovered preferred endpoint)
 
-output: <tab-opened port=… target=…> — the tab's target id (first 8 chars are enough for --target), title, and url.
+output: <tab-opened port=… target=…> — the tab's target id (first 8 chars are enough for --target), title, and url, plus a line saying the page is still loading when its load event did not fire within 10s.
 effects: opens (or reuses) a background browser tab and waits up to 10s for its load event.`;
 
 /** Pure `<tab-opened>` result builder — exported for tests. */
