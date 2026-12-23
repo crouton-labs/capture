@@ -5,19 +5,11 @@ import { touchOwnedBrowser } from './browser-process.js';
 import { type CDPTarget } from './types.js';
 import { captureError } from '../errors.js';
 
-/** A browser that accepts the connection but never answers `/json/version` or `Target.getTargets` must fail the command, not stall it. */
+/** A browser that accepts the connection but never answers `/json/version` or `/json/list` must fail the command, not stall it. */
 const BROWSER_PROBE_TIMEOUT_MS = 10_000;
 
-/**
- * Connects to the BROWSER-level CDP websocket (not a page/tab target).
- * Browser-scoped domains (`Browser.grantPermissions`, `ServiceWorker.*`,
- * `Target.*`) only take effect on this connection — and only for as long as
- * it stays open, which is why `capture cdp --browser` routes through the
- * session bridge (`src/cdp/bridge/`) instead of opening a fresh one per call.
- */
-export async function getBrowserClient(
-  port: number,
-): Promise<{ client: CDPClient; browserWsUrl: string }> {
+/** The browser-level websocket of the browser on this port; throws when the port serves no browser. */
+async function resolveBrowserWsUrl(port: number): Promise<string> {
   const versionResp = await fetch(`http://${CDP_LOOPBACK_HOST}:${port}/json/version`, { signal: AbortSignal.timeout(BROWSER_PROBE_TIMEOUT_MS) });
   if (!versionResp.ok) {
     throw new Error(
@@ -36,40 +28,43 @@ export async function getBrowserClient(
   }
   const browserWsUrl = new URL(version.webSocketDebuggerUrl);
   browserWsUrl.hostname = CDP_LOOPBACK_HOST;
-  const client = new CDPClient(browserWsUrl.toString());
-  await client.waitReady();
   // A command that finds its browser by detection names no port up front, so
   // this is where its use is recorded.
   touchOwnedBrowser(port);
-  return { client, browserWsUrl: browserWsUrl.toString() };
+  return browserWsUrl.toString();
 }
 
+/**
+ * Connects to the BROWSER-level CDP websocket (not a page/tab target).
+ * Browser-scoped domains (`Browser.grantPermissions`, `ServiceWorker.*`,
+ * `Target.*`) only take effect on this connection — and only for as long as
+ * it stays open, which is why `capture cdp --browser` routes through the
+ * session bridge (`src/cdp/bridge/`) instead of opening a fresh one per call.
+ */
+export async function getBrowserClient(
+  port: number,
+): Promise<{ client: CDPClient; browserWsUrl: string }> {
+  const browserWsUrl = await resolveBrowserWsUrl(port);
+  const client = new CDPClient(browserWsUrl);
+  await client.waitReady();
+  return { client, browserWsUrl };
+}
+
+const HTML_ESCAPES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
+
 export async function listTargets(port: number): Promise<CDPTarget[]> {
-  const { client } = await getBrowserClient(port);
-
-  try {
-    // Enable target discovery to get all targets including pages
-    await client.send('Target.setDiscoverTargets', { discover: true }, BROWSER_PROBE_TIMEOUT_MS);
-    const result = (await client.send('Target.getTargets', {}, BROWSER_PROBE_TIMEOUT_MS)) as {
-      targetInfos: Array<{
-        targetId: string;
-        type: string;
-        title: string;
-        url: string;
-      }>;
-    };
-
-    // Convert to CDPTarget format with webSocketDebuggerUrl
-    return result.targetInfos.map((t) => ({
-      id: t.targetId,
-      title: t.title,
-      url: t.url,
-      type: t.type,
-      webSocketDebuggerUrl: `ws://${CDP_LOOPBACK_HOST}:${port}/devtools/page/${t.targetId}`,
-    }));
-  } finally {
-    client.close();
-  }
+  await resolveBrowserWsUrl(port);
+  const resp = await fetch(`http://${CDP_LOOPBACK_HOST}:${port}/json/list`, { signal: AbortSignal.timeout(BROWSER_PROBE_TIMEOUT_MS) });
+  if (!resp.ok) throw new Error(`Failed to list targets on port ${port}: ${resp.status}`);
+  const targets = (await resp.json()) as Array<{ id: string; type: string; title: string; url: string }>;
+  return targets.map((t) => ({
+    id: t.id,
+    // Chromium HTML-escapes titles, and only titles, in this list.
+    title: t.title.replace(/&(?:amp|lt|gt|quot|#39);/g, (escaped) => HTML_ESCAPES[escaped]),
+    url: t.url,
+    type: t.type,
+    webSocketDebuggerUrl: `ws://${CDP_LOOPBACK_HOST}:${port}/devtools/page/${t.id}`,
+  }));
 }
 
 export async function findTab(

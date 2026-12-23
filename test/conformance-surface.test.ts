@@ -497,7 +497,7 @@ test('the final binary emits the same single error mirror under --json for an un
 });
 
 /**
- * A compact fake CDP endpoint (node:http `/json/version` + a `ws`
+ * A compact fake CDP endpoint (node:http `/json/version` and `/json/list` + a `ws`
  * WebSocketServer) for the U14 browser-target-provenance probe below: real
  * enough for `getBrowserClient`/`findTabById` to drive against it, with every
  * inbound protocol method recorded so the test can assert exactly which CDP
@@ -515,6 +515,11 @@ async function startFakeCdpEndpoint(): Promise<{ port: number; calls: string[]; 
       res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/fake` }));
       return;
     }
+    if (req.url === '/json/list') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify([{ id: 't1', type: 'page', title: '', url: 'https://example.test/' }]));
+      return;
+    }
     res.statusCode = 404;
     res.end();
   });
@@ -525,9 +530,7 @@ async function startFakeCdpEndpoint(): Promise<{ port: number; calls: string[]; 
       const msg = JSON.parse(raw.toString()) as { id: number; method: string };
       calls.push(msg.method);
       let result: unknown = {};
-      if (msg.method === 'Target.getTargets') {
-        result = { targetInfos: [{ targetId: 't1', type: 'page', title: '', url: 'https://example.test/' }] };
-      } else if (msg.method === 'Target.attachToTarget') {
+      if (msg.method === 'Target.attachToTarget') {
         result = { sessionId: 'flat-session-1' };
       } else if (msg.method === 'Browser.getVersion') {
         result = { protocolVersion: '1.3', product: 'FakeChrome/1.0', revision: 'r1', userAgent: 'fake', jsVersion: '1' };
