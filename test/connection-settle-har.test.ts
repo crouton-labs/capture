@@ -266,7 +266,9 @@ test('withPageAction: a callback failure claims no settle and never appends', as
 test('withPageAction: a recorder-routed action starts no local collectors but still settles', async () => {
   const sessionDir = makeTempSessionDir();
   const socketPath = collectorHostSocketPath(sessionDir);
-  const server = await listenNdjsonSocket(socketPath, () => {});
+  const server = await listenNdjsonSocket(socketPath, (line, socket) => {
+    socket.write(JSON.stringify({ ...JSON.parse(line), ok: true, result: {} }) + '\n');
+  });
   writeHostHandle(sessionDir, 'rec-live');
   const createSpy: string[] = [];
   const h = installSeams({

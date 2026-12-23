@@ -7,7 +7,7 @@
  * never launched (the user's own browser, or one an agent started by hand)
  * matches nothing here and is never signalled.
  */
-import { quitOwnedBrowsers, sweepOwnedBrowsers, type ReapedBrowser } from '../../browser-process.js';
+import { quitOwnedBrowsers, type OwnedBrowser, type ReapedBrowser } from '../../browser-process.js';
 import { invalidInput } from '../../../errors.js';
 import { type ParsedArgs } from '../../types.js';
 import { data, emitResult, fact, line, lineList, text, type RenderableResult } from '../../../output/render.js';
@@ -22,20 +22,24 @@ output: <browser-quit stopped=…> — one line per stopped browser (port, pid) 
 effects: SIGTERM (then SIGKILL if needed) to capture-launched browsers only, verified by process-birth identity, and removes their private profiles. A browser capture did not start is never signalled — a port with no capture record stops nothing.`;
 
 /** Pure `<browser-quit>` result builder — exported for tests. */
-export function buildBrowserQuitResult(stopped: readonly ReapedBrowser[], selector: string): RenderableResult {
+export function buildBrowserQuitResult(stopped: readonly ReapedBrowser[], unconfirmed: readonly Pick<OwnedBrowser, 'port' | 'pid'>[], selector: string): RenderableResult {
+  const rows = [
+    ...stopped,
+    ...unconfirmed.map((browser) => ({ ...browser, reason: 'exit not confirmed; it may still be running, and its record and profile are kept' })),
+  ];
   return {
     tag: 'browser-quit',
-    attrs: { stopped: stopped.length },
+    attrs: { stopped: stopped.length, unconfirmed: unconfirmed.length || undefined },
     summary:
-      stopped.length === 0
+      rows.length === 0
         ? line(text`no capture-launched browser matched `, data(selector), text`; nothing was signalled.`)
         : fact`stopped ${stopped.length} capture-launched browser(s).`,
     sections:
-      stopped.length === 0
+      rows.length === 0
         ? []
         : [
             lineList(
-              stopped.map((browser) =>
+              rows.map((browser) =>
                 line(
                   text`port `,
                   data(browser.port ?? 'unstarted'),
@@ -66,13 +70,10 @@ export async function cmdTabQuit(parsed: ParsedArgs, _args: string[]): Promise<v
   }
   const port = token === undefined ? undefined : Number(token);
 
-  // The sweep runs first so a browser that already exited is reported as
-  // reaped rather than as "no match" for the port the caller remembered.
-  const swept = await sweepOwnedBrowsers();
-  const stopped = await quitOwnedBrowsers({ port, all: parsed.all });
-  const matchedSweep = swept.filter((browser) => parsed.all || browser.port === port);
+  const { stopped, unconfirmed } = await quitOwnedBrowsers({ port, all: parsed.all });
 
-  emitResult(buildBrowserQuitResult([...stopped, ...matchedSweep], parsed.all ? '--all' : String(port)), {
+  emitResult(buildBrowserQuitResult(stopped, unconfirmed, parsed.all ? '--all' : String(port)), {
     json: parsed.json,
   });
+  if (unconfirmed.length > 0) process.exitCode = 1;
 }

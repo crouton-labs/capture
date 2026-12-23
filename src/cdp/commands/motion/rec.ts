@@ -16,7 +16,7 @@ import {
   type ArtifactEntry,
   type RenderableResult,
 } from '../../../output/render.js';
-import { getActiveSession } from '../../../session-context.js';
+import { assertSessionPort, getActiveSession } from '../../../session-context.js';
 import { createOneshotSession } from '../../../session/commands.js';
 import { parseDoAction } from '../../leaf-grammar.js';
 import { ensurePrivateDir, readPrivateFile, writeBinaryPrivate, writeJsonPrivate, writeNdjsonPrivate, writePrivateFile, type RecMeta } from '../../../session/artifacts.js';
@@ -118,6 +118,7 @@ export async function cmdMotionRec(parsed: ParsedArgs, _args: string[]): Promise
 async function handleOneShot(parsed: ParsedArgs, viewport: Viewport | undefined): Promise<void> {
   const url = parsed.positional[0];
   const active = deps.getActiveSession();
+  if (!url) assertSessionPort(active, parsed.port);
   if (!parsed.do || parsed.positional.length > 1 || (!url && !active)) {
     return emitCommandError(parsed, 'invalid_oneshot', 'One-shot recording requires a URL (or an active session tab) and `--do <action>`.');
   }
@@ -544,6 +545,7 @@ async function handleStart(parsed: ParsedArgs, viewport: Viewport | undefined): 
   const session = deps.getActiveSession();
   if (!session) return emitCommandError(parsed, 'no_active_session', 'No active capture session. Start one first: `capture session start --url <url>`.');
   if (!session.targetId) return emitCommandError(parsed, 'no_session_target', 'Active capture session has no target tab to record.');
+  assertSessionPort(session, parsed.port);
 
   let started: StartRecorderResult;
   try {

@@ -456,7 +456,7 @@ export function parseDarwinKernProc(snapshot: Buffer, pid: number, context: Darw
   if (!seen.has(1) || selfStart === undefined || abs(selfStart - expectedSelf) > 60n) return unknown('kern.proc snapshot missing or invalid self identity');
   return found ? { status: 'found', identity: found } : { status: 'absent' };
 }
-export function parseLinuxProcStat(stat: string, expectedPid: number, bootId: string): PidBirthRead { if (!BOOT_ID.test(bootId.trim()) || !stat.startsWith(`${expectedPid} (`)) return unknown('malformed proc identity'); const close = stat.lastIndexOf(') '); const fields = close < 0 ? [] : stat.slice(close + 2).trim().split(/\s+/); const startTicks = fields[19]; if (!/^[1-9][0-9]*$/.test(startTicks ?? '')) return unknown('malformed proc identity'); return { status: 'found', identity: { provider: 'linux-proc-v1', bootId: bootId.trim(), startTicks } }; }
+export function parseLinuxProcStat(stat: string, expectedPid: number, bootId: string): PidBirthRead { if (!BOOT_ID.test(bootId.trim()) || !stat.startsWith(`${expectedPid} (`)) return unknown('malformed proc identity'); const close = stat.lastIndexOf(') '); const fields = close < 0 ? [] : stat.slice(close + 2).trim().split(/\s+/); if (fields[0] === 'Z') return { status: 'absent' }; const startTicks = fields[19]; if (!/^[1-9][0-9]*$/.test(startTicks ?? '')) return unknown('malformed proc identity'); return { status: 'found', identity: { provider: 'linux-proc-v1', bootId: bootId.trim(), startTicks } }; }
 type ExecFileSync = typeof execFileSync;
 let execFileSyncForProvider: ExecFileSync = execFileSync;
 type LinuxProviderRead = (file: '/proc/sys/kernel/random/boot_id' | `/proc/${number}/stat`) => string;

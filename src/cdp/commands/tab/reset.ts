@@ -25,7 +25,7 @@ import {
   withSessionScopeLifecycle,
   type LifecycleSeams,
 } from '../../../session/coordinator.js';
-import { captureError, invalidInput } from '../../../errors.js';
+import { CaptureError, captureError, invalidInput } from '../../../errors.js';
 import { scanCollectorHost } from '../../host/handle.js';
 import { type CDPTarget, type ParsedArgs } from '../../types.js';
 import {
@@ -129,7 +129,8 @@ export async function cmdTabReset(parsed: ParsedArgs, _args: string[]): Promise<
       let port: number;
       try {
         port = parsed.port ?? (await deps.detectCdpPort());
-      } catch {
+      } catch (error) {
+        if (error instanceof CaptureError) throw error;
         throw captureError('world', 'no_cdp_endpoint', 'received: no --port, and no CDP endpoint was discovered on localhost; expected: a running CDP-enabled browser (or an explicit --port <port>).');
       }
       const tab = await openTabOrThrow(port, url);

@@ -2,8 +2,8 @@
  * capture — browser automation and UI measurement over CDP.
  *
  * Root router: ten visible roots (session, page, tab, measure, motion, perf,
- * heap, lighthouse, cdp, lib) plus the hidden `__bridge-serve` and `__log-tail-serve`
- * internals, all dispatched below. Root help is assembled from each branch's exported
+ * heap, lighthouse, cdp, lib) plus the hidden `__bridge-serve`, `__log-tail-serve`
+ * and `__browser-idle-serve` internals, all dispatched below. Root help is assembled from each branch's exported
  * `COMMAND_BLOCK` — the parent walks its children, it never hardcodes a
  * child's description. An unknown first token is a structured
  * `<error code="unknown_command">` (exit 1), never help text.
@@ -86,6 +86,8 @@ function printVersion(): void {
 }
 
 async function main(): Promise<void> {
+  // `capture --json <command> …` is `capture <command> --json …`.
+  if (process.argv[2] === '--json' && process.argv.length > 3) process.argv.splice(2, 2, process.argv[3]!, '--json');
   const [command] = process.argv.slice(2);
 
   if (command === '--version') {
@@ -93,7 +95,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === undefined || command === '-h' || command === '--help') {
+  if (command === undefined || command === '--json' || command === '-h' || command === '--help') {
     console.log(rootHelp());
     return;
   }
@@ -103,6 +105,12 @@ async function main(): Promise<void> {
     // Not a visible root: absent from ROOTS, help, and every COMMAND_BLOCK.
     const { runLogTailer } = await import('./session/log-tailer.js');
     return runLogTailer(process.argv.slice(3));
+  }
+
+  if (command === '__browser-idle-serve') {
+    // Internal self-spawn target of `tab launch`; hidden like the one above.
+    const { serveBrowserIdleStop } = await import('./cdp/browser-process.js');
+    return serveBrowserIdleStop(process.argv[3]!);
   }
 
   if ((ROOTS as readonly string[]).includes(command) || command === '__bridge-serve') {

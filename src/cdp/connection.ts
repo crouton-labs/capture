@@ -10,7 +10,7 @@ import {
   harFilePath,
   appendToHarRecording as appendToHar,
 } from '../har-manager.js';
-import { getActiveSession, updateActiveSession, type ActiveSessionState } from '../session-context.js';
+import { getActiveSession, sessionUsesPort, updateActiveSession, type ActiveSessionState } from '../session-context.js';
 import { withSessionScopeLifecycle } from '../session/coordinator.js';
 import { MotionHeldClient, isMotionHeldClient } from './host/held-client.js';
 import { scanCollectorHost } from './host/handle.js';
@@ -98,6 +98,18 @@ export async function applyActiveSessionNetworkConditions(
   });
 }
 
+/**
+ * Makes the page visible and focused to itself until this connection closes, or
+ * until another connection that did the same closes first.
+ * Never switched off by hand: that hides a background tab again, and Chrome
+ * then drops its drawn tiles, so the next screenshot has missing rectangles.
+ * Not awaited: a hung page never replies, and `capture cdp` must still be able
+ * to navigate or close it. Chrome handles a connection's requests in order.
+ */
+function emulateFocus(client: Pick<CDPClient, 'send'>, tab: CDPTarget): void {
+  // Workers and frames have no focus emulation. The limit keeps an unanswered request from holding the process open.
+  if (tab.type === 'page') client.send('Emulation.setFocusEmulationEnabled', { enabled: true }, 1_000).catch(() => {});
+}
 
 // ---------------------------------------------------------------------------
 // Command deadline — a page that stops answering CDP (blocked main thread,
@@ -171,6 +183,7 @@ function shouldRouteToRecorder(session: ActiveSessionState, parsed: ParsedArgs):
   if (!session.activeRecId) return false;
   if (parsed.url) return false;
   if (parsed.target && parsed.target !== session.targetId) return false;
+  if (!sessionUsesPort(session, parsed.port)) return false;
   return true;
 }
 
@@ -225,6 +238,7 @@ export async function connectForCommand(
     // persisted offline/online state must be reissued here too — the
     // ephemeral connection that ran `network offline` has since closed.
     await applyActiveSessionNetworkConditions(routed.client, activeSession, routed.tab.id);
+    emulateFocus(routed.client, routed.tab);
     return routed;
   }
 
@@ -289,6 +303,7 @@ export async function connectForCommand(
     // Reissue the session's persisted offline/online state on this fresh
     // connection — network emulation belongs to a connection, not the tab.
     await withinDeadline(setupDeadlineMs(parsed), 'Restoring the session network state', applyActiveSessionNetworkConditions(client, seams.getActiveSession(), tab.id));
+    emulateFocus(client, tab);
     return { client, tab };
   } catch (err) {
     client.close();

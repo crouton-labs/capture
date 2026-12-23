@@ -9,6 +9,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { captureError } from './errors.js';
 import {
   CAPTURE_ROOT,
   acquirePrivateLock,
@@ -126,7 +127,7 @@ function readActivePointer(): ActivePointer {
   }
 }
 
-function sessionMetaPath(sessionDir: string): string {
+export function sessionMetaPath(sessionDir: string): string {
   return path.join(sessionDir, '.session.json');
 }
 
@@ -213,6 +214,17 @@ export function readSessionState(sessionDir: string): ActiveSessionState {
   const parsed = JSON.parse(raw) as unknown;
   if (!isActiveStateCandidate(parsed) || parsed.dir !== canonical) throw new Error(`invalid session metadata: ${sessionMetaPath(canonical)}`);
   return parsed;
+}
+
+/** False when `port` names another browser, where the session's tab does not exist. A session with no tab yet takes any port. */
+export function sessionUsesPort(session: ActiveSessionState, port: number | undefined): boolean {
+  return port === undefined || !session.targetId || port === session.port;
+}
+
+/** For commands that record the session's own tab, so cannot run in another browser. */
+export function assertSessionPort(session: ActiveSessionState | null, port: number | undefined): void {
+  if (!session || sessionUsesPort(session, port)) return;
+  throw captureError('precondition', 'not_session_port', `received: --port ${port}; the active session's tab is on port ${session.port}, and this command records that tab. Omit --port, or stop the session and start one on port ${port}.`);
 }
 
 export function getActiveSession({ cleanStale = true }: { cleanStale?: boolean } = {}): ActiveSessionState | null {
