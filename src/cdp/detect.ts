@@ -1,5 +1,6 @@
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import * as http from 'http';
+import { captureError } from '../errors.js';
 import { CDP_LOOPBACK_HOST } from './loopback.js';
 
 /**
@@ -139,44 +140,29 @@ async function probeHasPageTarget(port: number): Promise<boolean> {
   }
 }
 
-function getLocalhostListeningPorts(): number[] {
+/** macOS keeps lsof in /usr/sbin, which a cron or launchd PATH often lacks. */
+const LSOF = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof';
+
+/** `lsof -Fpcn` records of TCP listeners, for every port or only the named one. `lsof` exits 1 when it
+ * found no listener; every other failure throws, so it is never read as "nothing is listening". */
+export function readTcpListeners(port?: number): string {
   try {
-    // netstat is much faster than lsof on macOS
-    const output = execSync(
-      'netstat -an 2>/dev/null | grep "127.0.0.1.*LISTEN"',
-      { encoding: 'utf-8' },
-    );
-    const ports: number[] = [];
-    for (const line of output.split('\n')) {
-      // Format: tcp4       0      0  127.0.0.1.56192        *.*                    LISTEN
-      const match = line.match(/127\.0\.0\.1\.(\d+)/);
-      if (match) {
-        ports.push(parseInt(match[1], 10));
-      }
-    }
-    return ports;
-  } catch {
-    return [];
+    return execFileSync(LSOF, ['-nP', port === undefined ? '-iTCP' : `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpcn'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    const failure = error as Error & { status?: number | null; stdout?: string };
+    if (failure.status === 1) return failure.stdout ?? '';
+    throw captureError('world', 'browser_port_check_failed', `received: checking TCP listeners with ${LSOF} failed, so Capture cannot tell which ports are in use: ${failure.message}`, error);
   }
 }
 
-function getListeningProcessNames(): Map<number, string> {
+/** Process name by listening port; `host` keeps only listeners bound to that address. */
+function getListeningProcessNames(host?: string): Map<number, string> {
   const names = new Map<number, string>();
-  try {
-    const output = execSync('lsof -nP -iTCP -sTCP:LISTEN -Fpcn 2>/dev/null', {
-      encoding: 'utf-8',
-    });
-    let command: string | null = null;
-    for (const line of output.split('\n')) {
-      if (line.startsWith('c')) {
-        command = line.slice(1);
-      } else if (command && line.startsWith('n')) {
-        const match = line.match(/:(\d+)(?:\s|$)/);
-        if (match) names.set(Number(match[1]), command);
-      }
-    }
-  } catch {
-    // Process identity is an optional refinement; CDP probing still works.
+  let command = '';
+  for (const line of readTcpListeners().split('\n')) {
+    if (line.startsWith('c')) command = line.slice(1);
+    const match = line.match(/^n(.*):(\d+)$/);
+    if (match && (host === undefined || match[1] === host)) names.set(Number(match[2]), command);
   }
   return names;
 }
@@ -218,12 +204,11 @@ export async function describeCdpPort(port: number): Promise<CdpEndpoint | null>
 }
 
 export async function detectCdpPortsAsync(): Promise<CdpEndpoint[]> {
-  const ports = getLocalhostListeningPorts();
-  const processNames = getListeningProcessNames();
+  const processNames = getListeningProcessNames(CDP_LOOPBACK_HOST);
   const results: CdpEndpoint[] = [];
 
   // Probe ports in parallel for speed
-  await Promise.all(ports.map(async (port) => {
+  await Promise.all([...processNames.keys()].map(async (port) => {
     const endpoint = await describeEndpoint(port, processNames);
     if (endpoint) results.push(endpoint);
   }));

@@ -10,7 +10,7 @@ import {
   harFilePath,
   appendToHarRecording as appendToHar,
 } from '../har-manager.js';
-import { getActiveSession, updateActiveSession, type ActiveSessionState } from '../session-context.js';
+import { getActiveSession, sessionUsesPort, updateActiveSession, type ActiveSessionState } from '../session-context.js';
 import { withSessionScopeLifecycle } from '../session/coordinator.js';
 import { MotionHeldClient, isMotionHeldClient } from './host/held-client.js';
 import { scanCollectorHost } from './host/handle.js';
@@ -171,6 +171,7 @@ function shouldRouteToRecorder(session: ActiveSessionState, parsed: ParsedArgs):
   if (!session.activeRecId) return false;
   if (parsed.url) return false;
   if (parsed.target && parsed.target !== session.targetId) return false;
+  if (!sessionUsesPort(session, parsed.port)) return false;
   return true;
 }
 

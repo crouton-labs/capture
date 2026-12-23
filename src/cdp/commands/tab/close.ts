@@ -1,4 +1,4 @@
-import { captureError, invalidInput } from '../../../errors.js';
+import { CaptureError, captureError, invalidInput } from '../../../errors.js';
 import { detectCdpPort } from '../../detect.js';
 import { closeTarget, findTabById } from '../../targets.js';
 import { getActiveSession } from '../../../session-context.js';
@@ -48,7 +48,8 @@ export async function cmdTabClose(parsed: ParsedArgs, _args: string[]): Promise<
   let port: number;
   try {
     port = parsed.port ?? await detectCdpPort();
-  } catch {
+  } catch (error) {
+    if (error instanceof CaptureError) throw error;
     throw captureError(
       'world',
       'no_cdp_endpoint',

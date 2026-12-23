@@ -270,7 +270,7 @@ async function hasLayoutBox(client: LiveClient, backendNodeId: number): Promise<
 }
 
 /** The renderer's messages for a node with no layout box (`<title>`, `display:none`, detached). */
-function isNoLayoutError(error: unknown): boolean {
+export function isNoLayoutError(error: unknown): boolean {
   return error instanceof Error && /Node does not have a layout object|Could not compute box model/.test(error.message);
 }
 

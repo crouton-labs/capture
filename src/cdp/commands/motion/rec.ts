@@ -16,7 +16,7 @@ import {
   type ArtifactEntry,
   type RenderableResult,
 } from '../../../output/render.js';
-import { getActiveSession } from '../../../session-context.js';
+import { getActiveSession, sessionUsesPort } from '../../../session-context.js';
 import { createOneshotSession } from '../../../session/commands.js';
 import { parseDoAction } from '../../leaf-grammar.js';
 import { ensurePrivateDir, readPrivateFile, writeBinaryPrivate, writeJsonPrivate, writeNdjsonPrivate, writePrivateFile, type RecMeta } from '../../../session/artifacts.js';
@@ -117,7 +117,8 @@ export async function cmdMotionRec(parsed: ParsedArgs, _args: string[]): Promise
 
 async function handleOneShot(parsed: ParsedArgs, viewport: Viewport | undefined): Promise<void> {
   const url = parsed.positional[0];
-  const active = deps.getActiveSession();
+  const session = deps.getActiveSession();
+  const active = url || !session || sessionUsesPort(session, parsed.port) ? session : null;
   if (!parsed.do || parsed.positional.length > 1 || (!url && !active)) {
     return emitCommandError(parsed, 'invalid_oneshot', 'One-shot recording requires a URL (or an active session tab) and `--do <action>`.');
   }

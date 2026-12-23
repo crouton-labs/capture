@@ -3769,224 +3769,6 @@ var init_client = __esm({
   }
 });
 
-// src/cdp/loopback.ts
-var CDP_LOOPBACK_HOST;
-var init_loopback = __esm({
-  "src/cdp/loopback.ts"() {
-    CDP_LOOPBACK_HOST = "127.0.0.1";
-  }
-});
-
-// src/cdp/detect.ts
-var detect_exports = {};
-__export(detect_exports, {
-  BROWSER_PATTERNS: () => BROWSER_PATTERNS,
-  describeCdpPort: () => describeCdpPort,
-  detectCdpEndpoint: () => detectCdpEndpoint,
-  detectCdpPort: () => detectCdpPort,
-  detectCdpPortsAsync: () => detectCdpPortsAsync,
-  getDefaultBrowserId: () => getDefaultBrowserId,
-  identifyBrowserBundleId: () => identifyBrowserBundleId,
-  pickPreferredEndpoint: () => pickPreferredEndpoint,
-  pickPreferredEndpointWithReason: () => pickPreferredEndpointWithReason
-});
-function httpGetJson(port, path49, timeoutMs) {
-  return new Promise((resolve12) => {
-    const req = http.get(
-      { host: CDP_LOOPBACK_HOST, port, path: path49, timeout: timeoutMs },
-      (res) => {
-        const status = res.statusCode ?? 0;
-        if (status < 200 || status >= 300) {
-          res.resume();
-          resolve12(null);
-          return;
-        }
-        let body2 = "";
-        res.setEncoding("utf-8");
-        res.on("data", (chunk) => {
-          body2 += chunk;
-        });
-        res.on("end", () => {
-          try {
-            resolve12(JSON.parse(body2));
-          } catch {
-            resolve12(null);
-          }
-        });
-        res.on("error", () => resolve12(null));
-      }
-    );
-    req.on("timeout", () => {
-      req.destroy();
-      resolve12(null);
-    });
-    req.on("error", () => resolve12(null));
-  });
-}
-function getDefaultBrowserId() {
-  try {
-    const output = (0, import_child_process.execSync)(
-      "defaults read com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers 2>/dev/null",
-      { encoding: "utf-8" }
-    );
-    const match = output.match(
-      /LSHandlerRoleAll = "([^"]+)";\s*LSHandlerURLScheme = https;/
-    );
-    return match?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-async function probeCdpPort(port) {
-  try {
-    const version = await httpGetJson(port, "/json/version", 500);
-    if (version) {
-      const browser = version.Browser;
-      const userAgent = version["User-Agent"] ?? "";
-      if (!browser) return null;
-      if (!version.webSocketDebuggerUrl) return null;
-      const isElectron = userAgent.includes("Electron");
-      let app = browser;
-      if (isElectron) {
-        const appMatch = userAgent.match(
-          /(\S+?)\/[\d.]+ Chrome\/[\d.]+ Electron/
-        );
-        if (appMatch) app = appMatch[1];
-      }
-      const hasPageTarget = await probeHasPageTarget(port);
-      return { browser, app, isElectron, hasPageTarget };
-    }
-  } catch {
-  }
-  return null;
-}
-async function probeHasPageTarget(port) {
-  try {
-    const list2 = await httpGetJson(port, "/json/list", 500);
-    return Array.isArray(list2) && list2.some((t) => t.type === "page");
-  } catch {
-    return false;
-  }
-}
-function getLocalhostListeningPorts() {
-  try {
-    const output = (0, import_child_process.execSync)(
-      'netstat -an 2>/dev/null | grep "127.0.0.1.*LISTEN"',
-      { encoding: "utf-8" }
-    );
-    const ports = [];
-    for (const line4 of output.split("\n")) {
-      const match = line4.match(/127\.0\.0\.1\.(\d+)/);
-      if (match) {
-        ports.push(parseInt(match[1], 10));
-      }
-    }
-    return ports;
-  } catch {
-    return [];
-  }
-}
-function getListeningProcessNames() {
-  const names = /* @__PURE__ */ new Map();
-  try {
-    const output = (0, import_child_process.execSync)("lsof -nP -iTCP -sTCP:LISTEN -Fpcn 2>/dev/null", {
-      encoding: "utf-8"
-    });
-    let command = null;
-    for (const line4 of output.split("\n")) {
-      if (line4.startsWith("c")) {
-        command = line4.slice(1);
-      } else if (command && line4.startsWith("n")) {
-        const match = line4.match(/:(\d+)(?:\s|$)/);
-        if (match) names.set(Number(match[1]), command);
-      }
-    }
-  } catch {
-  }
-  return names;
-}
-function identifyBrowserBundleId(browser, processName) {
-  const identity3 = (processName ?? browser).toLowerCase();
-  for (const [bundleId, patterns] of Object.entries(BROWSER_PATTERNS)) {
-    if (patterns.some((pattern) => identity3.includes(pattern))) return bundleId;
-  }
-  return "unknown";
-}
-async function describeEndpoint(port, processNames2) {
-  const probe = await probeCdpPort(port);
-  if (!probe) return null;
-  const processName = processNames2.get(port);
-  return {
-    port,
-    app: processName ?? probe.app,
-    bundleId: identifyBrowserBundleId(probe.browser, processName),
-    isElectron: probe.isElectron,
-    hasPageTarget: probe.hasPageTarget
-  };
-}
-async function describeCdpPort(port) {
-  return describeEndpoint(port, getListeningProcessNames());
-}
-async function detectCdpPortsAsync() {
-  const ports = getLocalhostListeningPorts();
-  const processNames2 = getListeningProcessNames();
-  const results = [];
-  await Promise.all(ports.map(async (port) => {
-    const endpoint = await describeEndpoint(port, processNames2);
-    if (endpoint) results.push(endpoint);
-  }));
-  return results;
-}
-function pickPreferredEndpointWithReason(endpoints, defaultBrowser) {
-  const withPages = endpoints.filter((e) => e.hasPageTarget);
-  const candidates = withPages.length > 0 ? withPages : endpoints;
-  const candidateScope = withPages.length > 0 ? "among endpoints with a live page target" : "because no discovered endpoint has a live page target";
-  if (defaultBrowser) {
-    const match = candidates.find(
-      (p) => p.bundleId === defaultBrowser && !p.isElectron
-    );
-    if (match) return { endpoint: match, reason: `matched the configured default browser ${candidateScope}` };
-  }
-  const knownBrowser = candidates.find(
-    (endpoint) => endpoint.bundleId !== "unknown" && !endpoint.isElectron
-  );
-  if (knownBrowser) return { endpoint: knownBrowser, reason: `is a recognized non-Electron browser ${candidateScope}` };
-  const nonElectron = candidates.find((endpoint) => !endpoint.isElectron);
-  if (nonElectron) return { endpoint: nonElectron, reason: `is the first non-Electron endpoint ${candidateScope}` };
-  return { endpoint: candidates[0], reason: `is the first discovered endpoint ${candidateScope}` };
-}
-function pickPreferredEndpoint(endpoints, defaultBrowser) {
-  return pickPreferredEndpointWithReason(endpoints, defaultBrowser).endpoint;
-}
-async function detectCdpEndpoint() {
-  const endpoints = await detectCdpPortsAsync();
-  if (endpoints.length === 0) {
-    throw new Error(
-      "No browser with CDP found. Start your browser with remote debugging enabled:\n  Arc: Already enabled by default\n  Chrome: --remote-debugging-port=9222\n  Electron apps expose CDP automatically"
-    );
-  }
-  const { endpoint, reason } = pickPreferredEndpointWithReason(endpoints, getDefaultBrowserId());
-  return { ...endpoint, selectionReason: reason };
-}
-async function detectCdpPort() {
-  return (await detectCdpEndpoint()).port;
-}
-var import_child_process, http, BROWSER_PATTERNS;
-var init_detect = __esm({
-  "src/cdp/detect.ts"() {
-    import_child_process = require("child_process");
-    http = __toESM(require("http"));
-    init_loopback();
-    BROWSER_PATTERNS = {
-      "company.thebrowser.browser": ["arc"],
-      "com.google.chrome": ["chrome", "google chrome"],
-      "com.brave.browser": ["brave"],
-      "com.microsoft.edgemac": ["edge", "microsoft edge"],
-      "org.chromium.chromium": ["chromium"]
-    };
-  }
-});
-
 // src/output/render.ts
 function assertTrustedTag(tag) {
   if (!RESULT_TAG_SET.has(tag)) {
@@ -4603,6 +4385,208 @@ var init_errors = __esm({
   }
 });
 
+// src/cdp/loopback.ts
+var CDP_LOOPBACK_HOST;
+var init_loopback = __esm({
+  "src/cdp/loopback.ts"() {
+    CDP_LOOPBACK_HOST = "127.0.0.1";
+  }
+});
+
+// src/cdp/detect.ts
+var detect_exports = {};
+__export(detect_exports, {
+  BROWSER_PATTERNS: () => BROWSER_PATTERNS,
+  describeCdpPort: () => describeCdpPort,
+  detectCdpEndpoint: () => detectCdpEndpoint,
+  detectCdpPort: () => detectCdpPort,
+  detectCdpPortsAsync: () => detectCdpPortsAsync,
+  getDefaultBrowserId: () => getDefaultBrowserId,
+  identifyBrowserBundleId: () => identifyBrowserBundleId,
+  pickPreferredEndpoint: () => pickPreferredEndpoint,
+  pickPreferredEndpointWithReason: () => pickPreferredEndpointWithReason,
+  readTcpListeners: () => readTcpListeners
+});
+function httpGetJson(port, path49, timeoutMs) {
+  return new Promise((resolve12) => {
+    const req = http.get(
+      { host: CDP_LOOPBACK_HOST, port, path: path49, timeout: timeoutMs },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status < 200 || status >= 300) {
+          res.resume();
+          resolve12(null);
+          return;
+        }
+        let body2 = "";
+        res.setEncoding("utf-8");
+        res.on("data", (chunk) => {
+          body2 += chunk;
+        });
+        res.on("end", () => {
+          try {
+            resolve12(JSON.parse(body2));
+          } catch {
+            resolve12(null);
+          }
+        });
+        res.on("error", () => resolve12(null));
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve12(null);
+    });
+    req.on("error", () => resolve12(null));
+  });
+}
+function getDefaultBrowserId() {
+  try {
+    const output = (0, import_child_process.execSync)(
+      "defaults read com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers 2>/dev/null",
+      { encoding: "utf-8" }
+    );
+    const match = output.match(
+      /LSHandlerRoleAll = "([^"]+)";\s*LSHandlerURLScheme = https;/
+    );
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+async function probeCdpPort(port) {
+  try {
+    const version = await httpGetJson(port, "/json/version", 500);
+    if (version) {
+      const browser = version.Browser;
+      const userAgent = version["User-Agent"] ?? "";
+      if (!browser) return null;
+      if (!version.webSocketDebuggerUrl) return null;
+      const isElectron = userAgent.includes("Electron");
+      let app = browser;
+      if (isElectron) {
+        const appMatch = userAgent.match(
+          /(\S+?)\/[\d.]+ Chrome\/[\d.]+ Electron/
+        );
+        if (appMatch) app = appMatch[1];
+      }
+      const hasPageTarget = await probeHasPageTarget(port);
+      return { browser, app, isElectron, hasPageTarget };
+    }
+  } catch {
+  }
+  return null;
+}
+async function probeHasPageTarget(port) {
+  try {
+    const list2 = await httpGetJson(port, "/json/list", 500);
+    return Array.isArray(list2) && list2.some((t) => t.type === "page");
+  } catch {
+    return false;
+  }
+}
+function readTcpListeners(port) {
+  try {
+    return (0, import_child_process.execFileSync)(LSOF, ["-nP", port === void 0 ? "-iTCP" : `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpcn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error4) {
+    const failure = error4;
+    if (failure.status === 1) return failure.stdout ?? "";
+    throw captureError("world", "browser_port_check_failed", `received: checking TCP listeners with ${LSOF} failed, so Capture cannot tell which ports are in use: ${failure.message}`, error4);
+  }
+}
+function getListeningProcessNames(host) {
+  const names = /* @__PURE__ */ new Map();
+  let command = "";
+  for (const line4 of readTcpListeners().split("\n")) {
+    if (line4.startsWith("c")) command = line4.slice(1);
+    const match = line4.match(/^n(.*):(\d+)$/);
+    if (match && (host === void 0 || match[1] === host)) names.set(Number(match[2]), command);
+  }
+  return names;
+}
+function identifyBrowserBundleId(browser, processName) {
+  const identity3 = (processName ?? browser).toLowerCase();
+  for (const [bundleId, patterns] of Object.entries(BROWSER_PATTERNS)) {
+    if (patterns.some((pattern) => identity3.includes(pattern))) return bundleId;
+  }
+  return "unknown";
+}
+async function describeEndpoint(port, processNames2) {
+  const probe = await probeCdpPort(port);
+  if (!probe) return null;
+  const processName = processNames2.get(port);
+  return {
+    port,
+    app: processName ?? probe.app,
+    bundleId: identifyBrowserBundleId(probe.browser, processName),
+    isElectron: probe.isElectron,
+    hasPageTarget: probe.hasPageTarget
+  };
+}
+async function describeCdpPort(port) {
+  return describeEndpoint(port, getListeningProcessNames());
+}
+async function detectCdpPortsAsync() {
+  const processNames2 = getListeningProcessNames(CDP_LOOPBACK_HOST);
+  const results = [];
+  await Promise.all([...processNames2.keys()].map(async (port) => {
+    const endpoint = await describeEndpoint(port, processNames2);
+    if (endpoint) results.push(endpoint);
+  }));
+  return results;
+}
+function pickPreferredEndpointWithReason(endpoints, defaultBrowser) {
+  const withPages = endpoints.filter((e) => e.hasPageTarget);
+  const candidates = withPages.length > 0 ? withPages : endpoints;
+  const candidateScope = withPages.length > 0 ? "among endpoints with a live page target" : "because no discovered endpoint has a live page target";
+  if (defaultBrowser) {
+    const match = candidates.find(
+      (p) => p.bundleId === defaultBrowser && !p.isElectron
+    );
+    if (match) return { endpoint: match, reason: `matched the configured default browser ${candidateScope}` };
+  }
+  const knownBrowser = candidates.find(
+    (endpoint) => endpoint.bundleId !== "unknown" && !endpoint.isElectron
+  );
+  if (knownBrowser) return { endpoint: knownBrowser, reason: `is a recognized non-Electron browser ${candidateScope}` };
+  const nonElectron = candidates.find((endpoint) => !endpoint.isElectron);
+  if (nonElectron) return { endpoint: nonElectron, reason: `is the first non-Electron endpoint ${candidateScope}` };
+  return { endpoint: candidates[0], reason: `is the first discovered endpoint ${candidateScope}` };
+}
+function pickPreferredEndpoint(endpoints, defaultBrowser) {
+  return pickPreferredEndpointWithReason(endpoints, defaultBrowser).endpoint;
+}
+async function detectCdpEndpoint() {
+  const endpoints = await detectCdpPortsAsync();
+  if (endpoints.length === 0) {
+    throw new Error(
+      "No browser with CDP found. Start your browser with remote debugging enabled:\n  Arc: Already enabled by default\n  Chrome: --remote-debugging-port=9222\n  Electron apps expose CDP automatically"
+    );
+  }
+  const { endpoint, reason } = pickPreferredEndpointWithReason(endpoints, getDefaultBrowserId());
+  return { ...endpoint, selectionReason: reason };
+}
+async function detectCdpPort() {
+  return (await detectCdpEndpoint()).port;
+}
+var import_child_process, http, BROWSER_PATTERNS, LSOF;
+var init_detect = __esm({
+  "src/cdp/detect.ts"() {
+    import_child_process = require("child_process");
+    http = __toESM(require("http"));
+    init_errors();
+    init_loopback();
+    BROWSER_PATTERNS = {
+      "company.thebrowser.browser": ["arc"],
+      "com.google.chrome": ["chrome", "google chrome"],
+      "com.brave.browser": ["brave"],
+      "com.microsoft.edgemac": ["edge", "microsoft edge"],
+      "org.chromium.chromium": ["chromium"]
+    };
+    LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
+  }
+});
+
 // src/session/artifacts.ts
 function hook(operation, phase, path49, component) {
   const detail = { operation, phase, path: path49, component };
@@ -5214,6 +5198,7 @@ function parseLinuxProcStat(stat, expectedPid, bootId) {
   if (!BOOT_ID.test(bootId.trim()) || !stat.startsWith(`${expectedPid} (`)) return unknown("malformed proc identity");
   const close = stat.lastIndexOf(") ");
   const fields = close < 0 ? [] : stat.slice(close + 2).trim().split(/\s+/);
+  if (fields[0] === "Z") return { status: "absent" };
   const startTicks = fields[19];
   if (!/^[1-9][0-9]*$/.test(startTicks ?? "")) return unknown("malformed proc identity");
   return { status: "found", identity: { provider: "linux-proc-v1", bootId: bootId.trim(), startTicks } };
@@ -5693,17 +5678,17 @@ function sleep(ms) {
 }
 async function reap(record5) {
   for (const [signal, graceMs] of [["SIGTERM", TERM_GRACE_MS], ["SIGKILL", KILL_GRACE_MS]]) {
-    if (!stillOurs(record5)) break;
     try {
-      process.kill(record5.pid, signal);
+      if (stillOurs(record5)) process.kill(record5.pid, signal);
     } catch {
-      break;
     }
     const deadline = Date.now() + graceMs;
-    while (Date.now() < deadline && stillOurs(record5)) await sleep(READY_POLL_MS);
+    while (Date.now() < deadline && processOwnership(record5) !== "gone") await sleep(READY_POLL_MS);
   }
+  if (processOwnership(record5) !== "gone") return false;
   forgetRecordFile(recordPath(record5.token));
   removeProfile(record5.profileDir);
+  return true;
 }
 async function probeEndpoint(port) {
   try {
@@ -5732,13 +5717,11 @@ async function sweepOwnedBrowsers() {
     }
     if (record5.port === null && Date.now() - Date.parse(record5.startedAt) <= READY_TIMEOUT_MS + ENDPOINT_PROBE_MS) continue;
     if (record5.port === null || await probeEndpoint(record5.port) === "down") {
-      await reap(record5);
-      reaped.push({ port: record5.port, pid: record5.pid, reason: "unreachable" });
+      if (await reap(record5)) reaped.push({ port: record5.port, pid: record5.pid, reason: "unreachable" });
       continue;
     }
     if (Date.now() - Date.parse(record5.lastUsedAt) > IDLE_REAP_MS) {
-      await reap(record5);
-      reaped.push({ port: record5.port, pid: record5.pid, reason: "idle" });
+      if (await reap(record5)) reaped.push({ port: record5.port, pid: record5.pid, reason: "idle" });
     }
   }
   return reaped;
@@ -5756,11 +5739,12 @@ function ownedBrowsersByPort() {
 async function quitOwnedBrowsers(selector) {
   const records = readOwnedBrowsers().filter((record5) => selector.all || record5.port === selector.port);
   const stopped = [];
+  const unconfirmed = [];
   for (const record5 of records) {
-    await reap(record5);
-    stopped.push({ port: record5.port, pid: record5.pid, reason: "requested" });
+    if (await reap(record5)) stopped.push({ port: record5.port, pid: record5.pid, reason: "requested" });
+    else unconfirmed.push(record5);
   }
-  return stopped;
+  return { stopped, unconfirmed };
 }
 function executable(file) {
   try {
@@ -5816,15 +5800,8 @@ function devToolsPort(profileDir) {
   }
 }
 function assertPortUnbound(port) {
-  try {
-    const output = (0, import_node_child_process2.execFileSync)("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-F", "n"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
-    if (output.trim()) {
-      throw captureError("precondition", "browser_port_in_use", `received: port ${port}; expected: no TCP listener on that port. Capture refuses to launch because the endpoint would be ambiguous across loopback address families.`);
-    }
-  } catch (error4) {
-    if (error4.status === 1) return;
-    if (error4 instanceof CaptureError && error4.descriptor.code === "browser_port_in_use") throw error4;
-    throw captureError("world", "browser_port_check_failed", `received: port ${port}; checking TCP listeners with lsof failed, so Capture cannot prove the port is unbound: ${error4 instanceof Error ? error4.message : String(error4)}`, error4);
+  if (readTcpListeners(port).trim()) {
+    throw captureError("precondition", "browser_port_in_use", `received: port ${port}; expected: no TCP listener on that port. Capture refuses to launch because the endpoint would be ambiguous across loopback address families.`);
   }
 }
 async function launchOwnedBrowser(options) {
@@ -5890,11 +5867,11 @@ async function launchOwnedBrowser(options) {
       return ready;
     }
     if (Date.now() > deadline) {
-      await reap(record5);
+      const stopped = await reap(record5);
       throw captureError(
         "world",
         "browser_launch_timeout",
-        `received: ${executablePath.path} (pid ${pid}); it did not answer CDP on ${options.port === void 0 ? "a kernel-chosen port" : `port ${options.port}`} within ${READY_TIMEOUT_MS}ms. The browser was stopped and its profile removed.`
+        `received: ${executablePath.path} (pid ${pid}); it did not answer CDP on ${options.port === void 0 ? "a kernel-chosen port" : `port ${options.port}`} within ${READY_TIMEOUT_MS}ms. ` + (stopped ? "The browser was stopped and its profile removed." : "Its exit could not be confirmed, so it may still be running.")
       );
     }
     await sleep(READY_POLL_MS);
@@ -5909,6 +5886,7 @@ var init_browser_process = __esm({
     os2 = __toESM(require("node:os"));
     path2 = __toESM(require("node:path"));
     init_errors();
+    init_detect();
     init_loopback();
     init_artifacts();
     IDLE_REAP_MS = 30 * 60 * 1e3;
@@ -6100,12 +6078,12 @@ function scoreTabUrlMatch(tabUrl, requestedUrl) {
   if (requestedLower.includes(tabLower)) return 40;
   return 0;
 }
-function resolveSearchPorts(endpoints, preferredPort) {
+async function resolveSearchPorts(preferredPort) {
   if (preferredPort) return [preferredPort];
-  return endpoints.map((endpoint) => endpoint.port);
+  return (await detectCdpPortsAsync()).map((endpoint) => endpoint.port);
 }
 async function findTabByIdAcrossEndpoints(targetId, preferredPort) {
-  const ports = resolveSearchPorts(await detectCdpPortsAsync(), preferredPort);
+  const ports = await resolveSearchPorts(preferredPort);
   return findTabByIdInPorts(targetId, ports);
 }
 async function findResponsivePageTabByUrl(port, url) {
@@ -6128,7 +6106,7 @@ async function findResponsivePageTabByUrl(port, url) {
   return null;
 }
 async function findTabByUrlAcrossEndpoints(url, preferredPort) {
-  const ports = resolveSearchPorts(await detectCdpPortsAsync(), preferredPort);
+  const ports = await resolveSearchPorts(preferredPort);
   let best = null;
   const failures = [];
   for (const port of ports) {
@@ -8381,6 +8359,9 @@ function readSessionState(sessionDir2) {
   if (!isActiveStateCandidate(parsed) || parsed.dir !== canonical) throw new Error(`invalid session metadata: ${sessionMetaPath(canonical)}`);
   return parsed;
 }
+function sessionUsesPort(session, port) {
+  return port === void 0 || port === session.port;
+}
 function getActiveSession({ cleanStale = true } = {}) {
   const pointer = readActivePointer();
   const clean = () => {
@@ -10270,7 +10251,7 @@ function resolveCliContext(parsed) {
   const session = getActiveSession({ cleanStale: false });
   if (session) {
     if (!parsed.har && session.harId) parsed.har = session.harId;
-    if (!parsed.target && !parsed.url && session.targetId) {
+    if (!parsed.target && !parsed.url && session.targetId && sessionUsesPort(session, parsed.port)) {
       parsed.target = session.targetId;
       parsed.targetSource = "session";
     }
@@ -17088,6 +17069,7 @@ function shouldRouteToRecorder(session, parsed) {
   if (!session.activeRecId) return false;
   if (parsed.url) return false;
   if (parsed.target && parsed.target !== session.targetId) return false;
+  if (!sessionUsesPort(session, parsed.port)) return false;
   return true;
 }
 function connectToActiveRecorder(session, parsed) {
@@ -229993,7 +229975,12 @@ async function cmdPageShot(parsed, _args) {
         const resolved = await resolveLiveTarget(client, selector);
         if (!resolved.ok) return { failure: resolved };
         resolveCrop = async () => {
-          await client.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: resolved.backendNodeId });
+          try {
+            await client.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: resolved.backendNodeId });
+          } catch (error4) {
+            if (!isNoLayoutError(error4)) throw error4;
+            throw captureError("world", "target_not_rendered", `--crop-selector ${selector} matched backend:${resolved.backendNodeId}, which has no layout box to crop (hidden, detached, or not rendered).`, error4);
+          }
           const rect3 = await pageBorderRect(client, resolved.backendNodeId);
           if (!rect3) throw new Error(`Resolved target backend:${resolved.backendNodeId} has no measurable border box for --crop-selector.`);
           const requested = padded(rect3, pad);
@@ -230032,6 +230019,7 @@ var init_shot = __esm({
     init_color_scheme();
     init_session_context();
     init_commands();
+    init_errors();
     init_interact();
     init_click();
     init_render();
@@ -230775,14 +230763,18 @@ effects: spawns a detached browser with a private profile under CAPTURE_ROOT, an
 });
 
 // src/cdp/commands/tab/quit.ts
-function buildBrowserQuitResult(stopped, selector) {
+function buildBrowserQuitResult(stopped, unconfirmed, selector) {
+  const rows = [
+    ...stopped,
+    ...unconfirmed.map((browser) => ({ ...browser, reason: "exit not confirmed; it may still be running, and its record and profile are kept" }))
+  ];
   return {
     tag: "browser-quit",
-    attrs: { stopped: stopped.length },
-    summary: stopped.length === 0 ? line(text`no capture-launched browser matched `, data(selector), text`; nothing was signalled.`) : fact`stopped ${stopped.length} capture-launched browser(s).`,
-    sections: stopped.length === 0 ? [] : [
+    attrs: { stopped: stopped.length, unconfirmed: unconfirmed.length || void 0 },
+    summary: rows.length === 0 ? line(text`no capture-launched browser matched `, data(selector), text`; nothing was signalled.`) : fact`stopped ${stopped.length} capture-launched browser(s).`,
+    sections: rows.length === 0 ? [] : [
       lineList(
-        stopped.map(
+        rows.map(
           (browser) => line(
             text`port `,
             data(browser.port ?? "unstarted"),
@@ -230811,11 +230803,12 @@ async function cmdTabQuit(parsed, _args) {
   }
   const port = token2 === void 0 ? void 0 : Number(token2);
   const swept = await sweepOwnedBrowsers();
-  const stopped = await quitOwnedBrowsers({ port, all: parsed.all });
+  const { stopped, unconfirmed } = await quitOwnedBrowsers({ port, all: parsed.all });
   const matchedSweep = swept.filter((browser) => parsed.all || browser.port === port);
-  emitResult(buildBrowserQuitResult([...stopped, ...matchedSweep], parsed.all ? "--all" : String(port)), {
+  emitResult(buildBrowserQuitResult([...stopped, ...matchedSweep], unconfirmed, parsed.all ? "--all" : String(port)), {
     json: parsed.json
   });
+  if (unconfirmed.length > 0) process.exitCode = 1;
 }
 var USAGE11;
 var init_quit = __esm({
@@ -230989,7 +230982,8 @@ async function cmdTabOpen(parsed, _args) {
   let port;
   try {
     port = parsed.port ?? await detectCdpPort();
-  } catch {
+  } catch (error4) {
+    if (error4 instanceof CaptureError) throw error4;
     throw captureError(
       "world",
       "no_cdp_endpoint",
@@ -231046,7 +231040,8 @@ async function cmdTabClose(parsed, _args) {
   let port;
   try {
     port = parsed.port ?? await detectCdpPort();
-  } catch {
+  } catch (error4) {
+    if (error4 instanceof CaptureError) throw error4;
     throw captureError(
       "world",
       "no_cdp_endpoint",
@@ -231163,7 +231158,8 @@ async function cmdTabReset(parsed, _args) {
       let port;
       try {
         port = parsed.port ?? await deps5.detectCdpPort();
-      } catch {
+      } catch (error4) {
+        if (error4 instanceof CaptureError) throw error4;
         throw captureError("world", "no_cdp_endpoint", "received: no --port, and no CDP endpoint was discovered on localhost; expected: a running CDP-enabled browser (or an explicit --port <port>).");
       }
       const tab = await openTabOrThrow(port, url);
@@ -240166,13 +240162,14 @@ async function captureMeasureSnap(parsed, targetRef = parsed.positional[0], view
     baseUrl = readMeta(base).url ?? null;
   }
   const active = getActiveSession();
+  const sessionTab = active && sessionUsesPort(active, parsed.port) ? active.targetId : void 0;
   const snapId = generateSnapId();
   let snapDir;
   let allocatedRoot;
   const navigateTo = targetRef && isUrlRef(targetRef) ? targetRef : void 0;
-  const connectionArgs = navigateTo ? { ...parsed, url: void 0, target: parsed.target ?? active?.targetId, viewport: viewport2?.label } : !parsed.target && !active?.targetId && baseUrl ? { ...parsed, url: baseUrl, viewport: viewport2?.label } : { ...parsed, viewport: viewport2?.label };
+  const connectionArgs = navigateTo ? { ...parsed, url: void 0, target: parsed.target ?? sessionTab, viewport: viewport2?.label } : !parsed.target && !sessionTab && baseUrl ? { ...parsed, url: baseUrl, viewport: viewport2?.label } : { ...parsed, viewport: viewport2?.label };
   let ownedTab;
-  if (navigateTo && !connectionArgs.target && !active) {
+  if (navigateTo && !connectionArgs.target && (!active || !sessionUsesPort(active, parsed.port))) {
     const port = parsed.port ?? await detectCdpPort();
     const opened = await openTab(port, "about:blank");
     ownedTab = { port, id: opened.id };
@@ -244771,7 +244768,8 @@ async function cmdMotionRec(parsed, _args) {
 }
 async function handleOneShot(parsed, viewport2) {
   const url = parsed.positional[0];
-  const active = deps6.getActiveSession();
+  const session = deps6.getActiveSession();
+  const active = url || !session || sessionUsesPort(session, parsed.port) ? session : null;
   if (!parsed.do || parsed.positional.length > 1 || !url && !active) {
     return emitCommandError(parsed, "invalid_oneshot", "One-shot recording requires a URL (or an active session tab) and `--do <action>`.");
   }
@@ -246834,7 +246832,8 @@ async function handleStop2(parsed) {
   }
 }
 async function handleOneShot2(parsed) {
-  const active = getActiveSession();
+  const session = getActiveSession();
+  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
   const url = parsed.positional[0];
   const durationMs = parsed.duration ?? 3e3;
   if (!Number.isFinite(durationMs) || durationMs < 0) return commandError(parsed, "invalid_duration", "--duration must be a non-negative number of seconds.");
@@ -267051,7 +267050,8 @@ async function cmdHeapSnapshot(parsed) {
     return;
   }
   const url = parsed.positional[0];
-  const active = getActiveSession();
+  const session = getActiveSession();
+  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
   const selectedPort = parsed.port ?? active?.port;
   if (!url && (!active?.targetId || selectedPort === null || selectedPort === void 0)) {
     throw captureError("precondition", "heap_snapshot_unavailable", "heap snapshot without a URL requires an active capture session with a target tab and CDP port.");
@@ -267988,12 +267988,13 @@ function printVersion() {
   }
 }
 async function main() {
+  if (process.argv[2] === "--json" && process.argv.length > 3) process.argv.splice(2, 2, process.argv[3], "--json");
   const [command] = process.argv.slice(2);
   if (command === "--version") {
     printVersion();
     return;
   }
-  if (command === void 0 || command === "-h" || command === "--help") {
+  if (command === void 0 || command === "--json" || command === "-h" || command === "--help") {
     console.log(rootHelp());
     return;
   }

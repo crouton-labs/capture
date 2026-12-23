@@ -9,7 +9,7 @@ import { sendHostRequest } from '../../host/client.js';
 import { scanCollectorHost, type CollectorHostHandle } from '../../host/handle.js';
 import { stopAndReapCollectorHostAtSessionStop } from '../../host/lifecycle.js';
 import { CAPTURE_ROOT, ensurePrivateDir, registerArtifactRoot } from '../../../session/artifacts.js';
-import { getActiveSession } from '../../../session-context.js';
+import { getActiveSession, sessionUsesPort } from '../../../session-context.js';
 import { withSessionLifecycle } from '../../../session/coordinator.js';
 import { emitResult, fact, formatArtifactList, text } from '../../../output/render.js';
 import { completionAttrs, loadHeap, resolveHeapRef, resultReference } from './common.js';
@@ -62,7 +62,8 @@ export async function cmdHeapSnapshot(parsed: ParsedArgs): Promise<void> {
     return;
   }
   const url = parsed.positional[0];
-  const active = getActiveSession();
+  const session = getActiveSession();
+  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
   const selectedPort = parsed.port ?? active?.port;
   if (!url && (!active?.targetId || selectedPort === null || selectedPort === undefined)) {
     throw captureError('precondition', 'heap_snapshot_unavailable', 'heap snapshot without a URL requires an active capture session with a target tab and CDP port.');

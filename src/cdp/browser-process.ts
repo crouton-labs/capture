@@ -35,12 +35,13 @@
  *      rather than living until reboot.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CaptureError, captureError } from '../errors.js';
+import { captureError } from '../errors.js';
+import { readTcpListeners } from './detect.js';
 import { CDP_LOOPBACK_HOST } from './loopback.js';
 import {
   CAPTURE_ROOT,
@@ -219,22 +220,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** SIGTERM, then SIGKILL if it is still alive, then forget it. Every signal is
- * re-gated on `stillOurs` so a pid that dies and is recycled mid-reap cannot
- * receive the escalation. */
-async function reap(record: OwnedBrowser): Promise<void> {
+/** SIGTERM, then SIGKILL if it is still alive. Every signal is re-gated on
+ * `stillOurs` so a pid that dies and is recycled mid-reap cannot receive the
+ * escalation. The record and profile are removed only once the process is known
+ * to be gone; false means it may still be running, and both are kept. */
+async function reap(record: OwnedBrowser): Promise<boolean> {
   for (const [signal, graceMs] of [['SIGTERM', TERM_GRACE_MS], ['SIGKILL', KILL_GRACE_MS]] as const) {
-    if (!stillOurs(record)) break;
     try {
-      process.kill(record.pid, signal);
+      if (stillOurs(record)) process.kill(record.pid, signal);
     } catch {
-      break; // Gone between the birth check and the signal.
+      // Gone between the birth check and the signal, which the next read shows.
     }
     const deadline = Date.now() + graceMs;
-    while (Date.now() < deadline && stillOurs(record)) await sleep(READY_POLL_MS);
+    while (Date.now() < deadline && processOwnership(record) !== 'gone') await sleep(READY_POLL_MS);
   }
+  if (processOwnership(record) !== 'gone') return false;
   forgetRecordFile(recordPath(record.token));
   removeProfile(record.profileDir);
+  return true;
 }
 
 /** `up` — answered; `down` — the connection was refused or the answer was an
@@ -284,13 +287,11 @@ export async function sweepOwnedBrowsers(): Promise<ReapedBrowser[]> {
     // until the launch's own readiness deadline has passed.
     if (record.port === null && Date.now() - Date.parse(record.startedAt) <= READY_TIMEOUT_MS + ENDPOINT_PROBE_MS) continue;
     if (record.port === null || (await probeEndpoint(record.port)) === 'down') {
-      await reap(record);
-      reaped.push({ port: record.port, pid: record.pid, reason: 'unreachable' });
+      if (await reap(record)) reaped.push({ port: record.port, pid: record.pid, reason: 'unreachable' });
       continue;
     }
     if (Date.now() - Date.parse(record.lastUsedAt) > IDLE_REAP_MS) {
-      await reap(record);
-      reaped.push({ port: record.port, pid: record.pid, reason: 'idle' });
+      if (await reap(record)) reaped.push({ port: record.port, pid: record.pid, reason: 'idle' });
     }
   }
   return reaped;
@@ -317,15 +318,17 @@ export function ownedBrowsersByPort(): Map<number, OwnedBrowser> {
 
 /** Stops owned browsers: one port, or every one capture started. Only records
  * are consulted, so a port capture never launched matches nothing and no signal
- * is sent — including when that port is a live browser of the user's. */
-export async function quitOwnedBrowsers(selector: { port?: number; all?: boolean }): Promise<ReapedBrowser[]> {
+ * is sent — including when that port is a live browser of the user's.
+ * `unconfirmed` holds the browsers whose exit could not be confirmed. */
+export async function quitOwnedBrowsers(selector: { port?: number; all?: boolean }): Promise<{ stopped: ReapedBrowser[]; unconfirmed: OwnedBrowser[] }> {
   const records = readOwnedBrowsers().filter((record) => selector.all || record.port === selector.port);
   const stopped: ReapedBrowser[] = [];
+  const unconfirmed: OwnedBrowser[] = [];
   for (const record of records) {
-    await reap(record);
-    stopped.push({ port: record.port, pid: record.pid, reason: 'requested' });
+    if (await reap(record)) stopped.push({ port: record.port, pid: record.pid, reason: 'requested' });
+    else unconfirmed.push(record);
   }
-  return stopped;
+  return { stopped, unconfirmed };
 }
 
 // ---------------------------------------------------------------------------
@@ -449,19 +452,11 @@ function devToolsPort(profileDir: string): number | null {
 }
 
 /** Refuses an explicit debugging port already listened on through either
- * address family. `lsof` exits 1 when it found no listener; every other
- * failure is a failed precondition check, never permission to launch into an
- * endpoint whose identity capture cannot establish. */
+ * address family. A failed check throws; it is never permission to launch into
+ * an endpoint whose identity capture cannot establish. */
 export function assertPortUnbound(port: number): void {
-  try {
-    const output = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'n'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (output.trim()) {
-      throw captureError('precondition', 'browser_port_in_use', `received: port ${port}; expected: no TCP listener on that port. Capture refuses to launch because the endpoint would be ambiguous across loopback address families.`);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).status === 1) return;
-    if (error instanceof CaptureError && error.descriptor.code === 'browser_port_in_use') throw error;
-    throw captureError('world', 'browser_port_check_failed', `received: port ${port}; checking TCP listeners with lsof failed, so Capture cannot prove the port is unbound: ${error instanceof Error ? error.message : String(error)}`, error);
+  if (readTcpListeners(port).trim()) {
+    throw captureError('precondition', 'browser_port_in_use', `received: port ${port}; expected: no TCP listener on that port. Capture refuses to launch because the endpoint would be ambiguous across loopback address families.`);
   }
 }
 
@@ -546,13 +541,13 @@ export async function launchOwnedBrowser(options: LaunchOptions): Promise<OwnedB
       return ready;
     }
     if (Date.now() > deadline) {
-      await reap(record);
+      const stopped = await reap(record);
       throw captureError(
         'world',
         'browser_launch_timeout',
         `received: ${executablePath.path} (pid ${pid}); it did not answer CDP on ` +
           `${options.port === undefined ? 'a kernel-chosen port' : `port ${options.port}`} within ${READY_TIMEOUT_MS}ms. ` +
-          `The browser was stopped and its profile removed.`,
+          (stopped ? 'The browser was stopped and its profile removed.' : 'Its exit could not be confirmed, so it may still be running.'),
       );
     }
     await sleep(READY_POLL_MS);

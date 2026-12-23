@@ -5,7 +5,7 @@
  * through `data()` (I-9).
  */
 import { detectCdpPort } from '../../detect.js';
-import { captureError, invalidInput } from '../../../errors.js';
+import { CaptureError, captureError, invalidInput } from '../../../errors.js';
 import { navigateAndWait } from '../../record.js';
 import { type CDPTarget, type ParsedArgs } from '../../types.js';
 import {
@@ -71,7 +71,8 @@ export async function cmdTabOpen(parsed: ParsedArgs, _args: string[]): Promise<v
   let port: number;
   try {
     port = parsed.port ?? (await detectCdpPort());
-  } catch {
+  } catch (error) {
+    if (error instanceof CaptureError) throw error;
     throw captureError(
       'world',
       'no_cdp_endpoint',

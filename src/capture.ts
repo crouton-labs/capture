@@ -86,6 +86,8 @@ function printVersion(): void {
 }
 
 async function main(): Promise<void> {
+  // `capture --json <command> …` is `capture <command> --json …`.
+  if (process.argv[2] === '--json' && process.argv.length > 3) process.argv.splice(2, 2, process.argv[3]!, '--json');
   const [command] = process.argv.slice(2);
 
   if (command === '--version') {
@@ -93,7 +95,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === undefined || command === '-h' || command === '--help') {
+  if (command === undefined || command === '--json' || command === '-h' || command === '--help') {
     console.log(rootHelp());
     return;
   }

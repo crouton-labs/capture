@@ -10,7 +10,7 @@ import { stopAndReapCollectorHostAtSessionStop } from '../../host/lifecycle.js';
 import { resolveTraceRef } from '../../../output/artifact.js';
 import { emitResult, fact, formatArtifactList, type RenderableResult } from '../../../output/render.js';
 import { CAPTURE_ROOT, ensurePrivateDir, readPrivateFile, registerArtifactRoot } from '../../../session/artifacts.js';
-import { getActiveSession } from '../../../session-context.js';
+import { getActiveSession, sessionUsesPort } from '../../../session-context.js';
 import { withSessionLifecycle } from '../../../session/coordinator.js';
 import { driveOneShotAction } from '../motion/rec.js';
 
@@ -185,7 +185,8 @@ async function handleStop(parsed: ParsedArgs): Promise<void> {
 }
 
 async function handleOneShot(parsed: ParsedArgs): Promise<void> {
-  const active = getActiveSession();
+  const session = getActiveSession();
+  const active = session && sessionUsesPort(session, parsed.port) ? session : null;
   const url = parsed.positional[0];
   const durationMs = parsed.duration ?? 3_000;
   if (!Number.isFinite(durationMs) || durationMs < 0) return commandError(parsed, 'invalid_duration', '--duration must be a non-negative number of seconds.');

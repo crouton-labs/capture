@@ -24,7 +24,8 @@ import { parseViewport, type Viewport } from '../../viewport.js';
 import { parseColorScheme, withAppliedColorScheme, type ColorScheme } from '../../color-scheme.js';
 import { nextStepPath } from '../../../session-context.js';
 import { createOneshotSession } from '../../../session/commands.js';
-import { resolveLiveTarget, type LiveClient, type ResolutionFailure } from '../../../interact.js';
+import { captureError } from '../../../errors.js';
+import { isNoLayoutError, resolveLiveTarget, type LiveClient, type ResolutionFailure } from '../../../interact.js';
 import { emitResolutionError } from './click.js';
 import {
   emitResult,
@@ -405,7 +406,12 @@ export async function cmdPageShot(parsed: ParsedArgs, _args: string[]): Promise<
         if (!resolved.ok) return { failure: resolved } as const;
         // Measured by the capture after any --viewport override, so the box is taken in the layout the shot is cut from.
         resolveCrop = async () => {
-          await client.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: resolved.backendNodeId });
+          try {
+            await client.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: resolved.backendNodeId });
+          } catch (error) {
+            if (!isNoLayoutError(error)) throw error;
+            throw captureError('world', 'target_not_rendered', `--crop-selector ${selector} matched backend:${resolved.backendNodeId}, which has no layout box to crop (hidden, detached, or not rendered).`, error);
+          }
           const rect = await pageBorderRect(client, resolved.backendNodeId);
           if (!rect) throw new Error(`Resolved target backend:${resolved.backendNodeId} has no measurable border box for --crop-selector.`);
           const requested = padded(rect, pad);

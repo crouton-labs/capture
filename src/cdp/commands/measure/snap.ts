@@ -15,7 +15,7 @@ import type { CollectorOutcome } from '../../measure/types.js';
 import { sanitizeString } from '../../measure/redaction.js';
 import { DEFAULT_SETTLE_TIMEOUT_MS } from '../../measure/settle.js';
 import { createOneshotSession } from '../../../session/commands.js';
-import { getActiveSession } from '../../../session-context.js';
+import { getActiveSession, sessionUsesPort } from '../../../session-context.js';
 import { removeArtifactTree } from '../../../session/artifacts.js';
 import { ArtifactResolutionError, isUrlRef, readMeta, resolveSnapRef, type SnapRef } from '../../../output/artifact.js';
 import { captureError, invalidInput } from '../../../errors.js';
@@ -272,6 +272,7 @@ export async function captureMeasureSnap(parsed: ParsedArgs, targetRef = parsed.
   }
 
   const active = getActiveSession();
+  const sessionTab = active && sessionUsesPort(active, parsed.port) ? active.targetId : undefined;
   const snapId = generateSnapId();
   let snapDir: string | undefined;
   let allocatedRoot: string | undefined;
@@ -282,12 +283,12 @@ export async function captureMeasureSnap(parsed: ParsedArgs, targetRef = parsed.
   // tab, or the tab at its recorded URL.
   const navigateTo = targetRef && isUrlRef(targetRef) ? targetRef : undefined;
   const connectionArgs: ParsedArgs = navigateTo
-    ? { ...parsed, url: undefined, target: parsed.target ?? active?.targetId, viewport: viewport?.label }
-    : !parsed.target && !active?.targetId && baseUrl
+    ? { ...parsed, url: undefined, target: parsed.target ?? sessionTab, viewport: viewport?.label }
+    : !parsed.target && !sessionTab && baseUrl
       ? { ...parsed, url: baseUrl, viewport: viewport?.label }
       : { ...parsed, viewport: viewport?.label };
   let ownedTab: { port: number; id: string } | undefined;
-  if (navigateTo && !connectionArgs.target && !active) {
+  if (navigateTo && !connectionArgs.target && (!active || !sessionUsesPort(active, parsed.port))) {
     const port = parsed.port ?? await detectCdpPort();
     const opened = await openTab(port, 'about:blank');
     ownedTab = { port, id: opened.id };

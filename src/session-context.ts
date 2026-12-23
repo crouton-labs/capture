@@ -215,6 +215,11 @@ export function readSessionState(sessionDir: string): ActiveSessionState {
   return parsed;
 }
 
+/** False when `port` names another browser, where the session's tab does not exist. */
+export function sessionUsesPort(session: ActiveSessionState, port: number | undefined): boolean {
+  return port === undefined || port === session.port;
+}
+
 export function getActiveSession({ cleanStale = true }: { cleanStale?: boolean } = {}): ActiveSessionState | null {
   const pointer = readActivePointer();
   const clean = (): void => { if (cleanStale) clearActiveEntry(pointer.entry); };

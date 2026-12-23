@@ -212,19 +212,16 @@ export function scoreTabUrlMatch(tabUrl: string, requestedUrl: string): number {
   return 0;
 }
 
-function resolveSearchPorts(
-  endpoints: Array<{ port: number }>,
-  preferredPort?: number,
-): number[] {
+async function resolveSearchPorts(preferredPort?: number): Promise<number[]> {
   if (preferredPort) return [preferredPort];
-  return endpoints.map((endpoint) => endpoint.port);
+  return (await detectCdpPortsAsync()).map((endpoint) => endpoint.port);
 }
 
 export async function findTabByIdAcrossEndpoints(
   targetId: string,
   preferredPort?: number,
 ): Promise<{ port: number; tab: CDPTarget } | null> {
-  const ports = resolveSearchPorts(await detectCdpPortsAsync(), preferredPort);
+  const ports = await resolveSearchPorts(preferredPort);
   return findTabByIdInPorts(targetId, ports);
 }
 
@@ -254,7 +251,7 @@ export async function findTabByUrlAcrossEndpoints(
   url: string,
   preferredPort?: number,
 ): Promise<{ port: number; tab: CDPTarget } | null> {
-  const ports = resolveSearchPorts(await detectCdpPortsAsync(), preferredPort);
+  const ports = await resolveSearchPorts(preferredPort);
   let best: { port: number; tab: CDPTarget; score: number } | null = null;
   const failures: Array<{ port: number; error: unknown }> = [];
 

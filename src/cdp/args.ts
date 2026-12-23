@@ -1,5 +1,5 @@
 import { captureError, invalidInput } from '../errors.js';
-import { getActiveSession } from '../session-context.js';
+import { getActiveSession, sessionUsesPort } from '../session-context.js';
 import { isUrlRef } from '../output/artifact.js';
 import { type ParsedArgs } from './types.js';
 import { parseTouchEvents, assertParseableUrl, assertScrollDestination, assertSweepBounds, parsePositiveNumber, parseDoAction, type SweepAxisName } from './leaf-grammar.js';
@@ -625,8 +625,9 @@ export function resolveCliContext(parsed: ParsedArgs): ParsedArgs {
   if (session) {
     if (!parsed.har && session.harId) parsed.har = session.harId;
     // An explicit --url picks a different (parallel) tab than the session's
-    // own — don't let the session's targetId clobber that choice.
-    if (!parsed.target && !parsed.url && session.targetId) { parsed.target = session.targetId; parsed.targetSource = 'session'; }
+    // own — don't let the session's targetId clobber that choice. Neither does
+    // a --port naming another browser, where the session's tab does not exist.
+    if (!parsed.target && !parsed.url && session.targetId && sessionUsesPort(session, parsed.port)) { parsed.target = session.targetId; parsed.targetSource = 'session'; }
     // A session target is inseparable from the endpoint that created it.
     // Prefer that endpoint over ambient CDP_PORT, but retain an explicit
     // --port override for deliberate multi-browser work.
